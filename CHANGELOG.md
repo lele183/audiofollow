@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0-preview.2 — 2026-12-01
+
+- Add a first-setup automatic headset recommendation and speaker fallback without requiring beginners to choose a trigger protocol.
+- Follow confirmed headset connections after saving, with a plain-language option to switch to a newly connected second headset.
+- Prefer the selected headset, use Bluetooth as a tie-breaker, and retain the existing disconnected-output fallback.
+- Recheck endpoints during startup and resume, retain unavailable saved choices, and support exact unique persisted Windows StableId recovery.
+- Prevent mouse wheel scrolling over closed dropdown selectors from accidentally changing device selections; forward wheel events to the scrollable settings container.
+- Add read-only AudioFollowLab trace capture and offline A/B replay tools (`tools/AudioFollowLab*`, `docs/AUDIOFOLLOW-LAB.zh-CN.md`).
+- Expand automated verification to 112 offline checks and 11 native UI layouts/interaction checks (including closed-dropdown scroll safety).
+- Preserve manual trigger and virtual-output configurations; full physical trigger and sleep/resume sign-off for formal v1.3.0 remains pending.
+
 ## 1.3.0-preview.1 — 2026-10-22
 
 - Select one replaceable trigger: validated 2.4G HID, USB audio availability, or actual Bluetooth AEP connection.

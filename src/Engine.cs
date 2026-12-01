@@ -25,7 +25,7 @@ namespace AudioFollow
     public sealed class SwitchStatus
     {
         public int ProcessId;
-        public string Version = "1.3.0-preview.1";
+        public string Version = "1.3.0-preview.2";
         public string UpdatedUtc, Mode, Link, Evidence, RawFrame, Message, Error;
         public TriggerSettings Trigger;
         public string StableLink, ObservedUtc;
@@ -34,6 +34,8 @@ namespace AudioFollow
         public string HeadsetMicrophoneId, FallbackMicrophoneId, MicrophoneError;
         public bool SwitchMicrophone;
         public bool OutputKeepCurrent, MicrophoneKeepCurrent;
+        public bool WaitingForSavedDevice;
+        public Endpoint SuggestedHeadset, SuggestedSpeaker;
         public string[] DefaultIds, DefaultNames;
         public string[] CaptureDefaultIds, CaptureDefaultNames;
         public Endpoint[] Endpoints;
@@ -52,7 +54,7 @@ namespace AudioFollow
         TriggerSession session;
         volatile bool stopping;
         volatile SwitchStatus status = new SwitchStatus { Message = "正在查询耳机连接状态…", Mode = "Automatic", Link = "Unknown" };
-        bool reconnect;
+        bool reconnect, resettle, configured;
         bool hotkeyToggle, hotkeyAutomatic;
         volatile bool firstStatusWritten;
         string lastLog;
@@ -71,8 +73,9 @@ namespace AudioFollow
         }
 
         public void SetMode(SwitchMode value) { Enqueue(delegate { mode = value; }); }
-        public void Configure(Settings value) { var copy = value.Copy(); Enqueue(delegate { settings = copy; reconnect = true; }); }
+        public void Configure(Settings value) { var copy = value.Copy(); Enqueue(delegate { settings = copy; reconnect = configured = true; }); }
         public void Reconnect() { Enqueue(delegate { reconnect = true; }); }
+        public void Resume() { Enqueue(delegate { reconnect = resettle = true; }); }
         public void SetHotkeys(bool toggle, bool automatic)
         {
             Enqueue(delegate { hotkeyToggle = toggle; hotkeyAutomatic = automatic; });
@@ -90,10 +93,13 @@ namespace AudioFollow
         {
             var clock = Stopwatch.StartNew();
             long nextRead = 0, nextCaptureRead = 0, nextWrite = 0, nextSwitch = 0, nextMicrophoneSwitch = 0;
+            const int deviceSettleMs = 1200;
+            long settleUntil = deviceSettleMs;
             long iterations = 0, audioReads = 0, statusWrites = 0;
             string lastUiKey = null;
             AudioSnapshot audio = null;
             AudioSnapshot capture = null;
+            string lastSpeakerSuggestion = null;
             string error = null, message = null, outputSwitchError = null, inputSwitchError = null, inputReadError = null;
             using (session = new TriggerSession(delegate(TriggerSettings value) {
                 return TriggerCatalog.Create(value, delegate { if (!stopping) wake.Set(); });
@@ -101,6 +107,8 @@ namespace AudioFollow
             {
                 AudioCore core = null;
                 AudioCore microphones = null;
+                AutomaticHeadsetMonitor automaticMonitor = null;
+                var automaticRouting = new AutomaticHeadsetRouting();
                 try
                 {
                     while (!stopping)
@@ -118,11 +126,13 @@ namespace AudioFollow
                             Action devicesChanged = delegate { Interlocked.Exchange(ref audioDirty, 1); wake.Set(); };
                             if (core == null) core = new AudioCore(devicesChanged);
                             long now = clock.ElapsedMilliseconds;
+                            if (resettle) { settleUntil = now + deviceSettleMs; nextRead = nextCaptureRead = 0; }
+                            bool settling = now < settleUntil;
                             if (audio == null || now >= nextRead)
                             {
                                 audio = core.Read();
                                 audioReads++;
-                                nextRead = now + 30000;
+                                nextRead = settling ? Math.Min(settleUntil, now + 400) : now + 30000;
                             }
                             if (capture == null || now >= nextCaptureRead)
                             {
@@ -130,7 +140,8 @@ namespace AudioFollow
                                 {
                                     if (microphones == null) microphones = new AudioCore(delegate { Interlocked.Exchange(ref captureDirty, 1); wake.Set(); }, 1);
                                     capture = microphones.Read();
-                                    inputReadError = null; nextCaptureRead = now + 30000;
+                                    inputReadError = null;
+                                    nextCaptureRead = settling ? Math.Min(settleUntil, now + 400) : now + 30000;
                                 }
                                 catch (Exception ex)
                                 {
@@ -142,31 +153,81 @@ namespace AudioFollow
                             }
                             if (settings.Trigger == null || settings.Connected == null || settings.Disconnected == null)
                                 settings = settings.Upgrade(audio, capture);
-                            if (!session.HasDetector || reconnect)
+                            bool discover = settings.Trigger.Kind == TriggerKind.Automatic;
+                            if (configured)
                             {
-                                reconnect = false;
                                 settings.Validate();
-                                session.Replace(settings.Trigger);
+                                automaticRouting = new AutomaticHeadsetRouting();
+                                configured = false;
                             }
-                            session.Poll(audio, inputReadError == null ? capture : null, now);
-                            if (settings.Trigger.Kind == TriggerKind.Hid && string.IsNullOrEmpty(settings.Trigger.DeviceId) &&
-                                !string.IsNullOrEmpty(session.Current.DeviceId))
-                                settings.Trigger.DeviceId = session.Current.DeviceId;
-                            Endpoint headset = settings.Resolve(audio, "headset");
-                            Endpoint monitor = settings.Resolve(audio, "monitor");
-                            Endpoint reference = settings.Resolve(audio, "reference");
-                            Endpoint headsetMicrophone = settings.ResolveMicrophone(capture, true);
-                            Endpoint fallbackMicrophone = settings.ResolveMicrophone(capture, false);
-                            TriggerReading link = session.Current;
-                            Route route = SwitchPlanner.Decide(mode, session.StableState,
-                                settings.Trigger.Kind != TriggerKind.Hid || reference != null);
+                            Endpoint preferred = settings.Resolve(audio, "headset", !settling);
+                            Endpoint headset = preferred;
+                            Endpoint monitor = settings.Resolve(audio, "monitor", !settling);
+                            Endpoint reference = settings.Resolve(audio, "reference", !settling);
+                            Endpoint headsetMicrophone = settings.ResolveMicrophone(capture, true, !settling);
+                            Endpoint fallbackMicrophone = settings.ResolveMicrophone(capture, false, !settling);
+                            Endpoint suggestedHeadset = null, suggestedSpeaker = null;
+                            TriggerReading link;
+                            LinkState stableLink;
+                            if (discover)
+                            {
+                                if (session.HasDetector) session.Dispose();
+                                if (resettle && automaticMonitor != null) { automaticMonitor.Dispose(); automaticMonitor = null; }
+                                if (automaticMonitor == null)
+                                    automaticMonitor = new AutomaticHeadsetMonitor(delegate { if (!stopping) wake.Set(); });
+                                var observed = automaticMonitor.Read(audio, inputReadError == null ? capture : null, preferred, now);
+                                suggestedHeadset = AutomaticHeadsetRouting.Suggest(observed, audio.Defaults[1]);
+                                suggestedSpeaker = AutomaticHeadsetRouting.SuggestSpeaker(audio, observed, lastSpeakerSuggestion);
+                                if (suggestedSpeaker != null) lastSpeakerSuggestion = suggestedSpeaker.Id;
+                                automaticRouting.Update(observed, preferred, audio.Defaults[1], settings.SwitchToNewHeadset, settling, now);
+                                stableLink = automaticRouting.State;
+                                if (mode == SwitchMode.Automatic)
+                                {
+                                    headset = automaticRouting.Output;
+                                    if (headset != null && (preferred == null || !DeviceIdentity.Same(headset.Id, preferred.Id)))
+                                    {
+                                        Endpoint[] related = capture.Endpoints.Where(endpoint => endpoint.Active &&
+                                            DeviceIdentity.ValidContainer(headset.ContainerId) &&
+                                            DeviceIdentity.Same(endpoint.ContainerId, headset.ContainerId)).ToArray();
+                                        headsetMicrophone = related.Length == 1 ? related[0] : null;
+                                    }
+                                }
+                                string reason = settings.AutomaticSetupPending ? "连接耳机后，会在设置里帮你选好设备" :
+                                    stableLink == LinkState.Connected ? "" : stableLink == LinkState.Disconnected ? "没有已连接的耳机" : "正在确认耳机是否已连接";
+                                link = TriggerReading.Make(settings.AutomaticSetupPending ? LinkState.Unknown : stableLink, reason,
+                                    automaticRouting.Output == null ? "" : automaticRouting.Output.Id);
+                            }
+                            else
+                            {
+                                if (automaticMonitor != null) { automaticMonitor.Dispose(); automaticMonitor = null; }
+                                if (!session.HasDetector || reconnect)
+                                {
+                                    settings.Validate();
+                                    session.Replace(settings.Trigger);
+                                }
+                                session.Poll(audio, inputReadError == null ? capture : null, now);
+                                link = session.Current;
+                                stableLink = session.StableState;
+                                if (settings.Trigger.Kind == TriggerKind.Hid && string.IsNullOrEmpty(settings.Trigger.DeviceId) &&
+                                    !string.IsNullOrEmpty(link.DeviceId))
+                                    settings.Trigger.DeviceId = link.DeviceId;
+                            }
+                            reconnect = resettle = false;
+                            bool waitingForReference = settling && settings.Trigger.Kind == TriggerKind.Hid && reference == null &&
+                                stableLink == LinkState.Connected && mode == SwitchMode.Automatic;
+                            Route route = settings.AutomaticSetupPending || waitingForReference ? Route.None :
+                                SwitchPlanner.Decide(mode, stableLink, settings.Trigger.Kind != TriggerKind.Hid || reference != null);
                             RouteTargets targets = route == Route.Headset ? settings.Connected : route == Route.Monitor ? settings.Disconnected : null;
                             Endpoint desired = route == Route.Headset ? headset : route == Route.Monitor ? monitor : null;
-                            message = route == Route.None
+                            if (targets != null && targets.Output.KeepCurrent) desired = null;
+                            bool waitingForSaved = waitingForReference || (settling &&
+                                ((discover && !settings.AutomaticSetupPending && preferred == null) ||
+                                 (targets != null && !targets.Output.KeepCurrent && desired == null)));
+                            message = settings.AutomaticSetupPending ? "在设置里保存后，声随会自动切换耳机" : waitingForSaved ? "正在等已保存的设备连上" : route == Route.None
                                 ? (mode == SwitchMode.Paused ? "已暂停自动切换" : "正在确认触发状态，保留当前设备")
                                 : route == Route.Headset ? "使用连接时设备组" : "使用断开时设备组";
                             error = null;
-                            if (targets != null && !targets.Output.KeepCurrent && desired == null)
+                            if (targets != null && !targets.Output.KeepCurrent && desired == null && !waitingForSaved)
                                 error = "指定的声音输出不可用，已保留当前输出。请检查或重新选择。";
                             if (desired == null || audio.Defaults.All(id => id == desired.Id)) outputSwitchError = null;
                             if (desired != null && audio.Defaults.Any(id => id != desired.Id))
@@ -174,7 +235,7 @@ namespace AudioFollow
                                 if (now >= nextSwitch)
                                 {
                                     nextSwitch = now + 2000;
-                                    DirectionResult applied = RouteApplier.Apply(targets.Output, audio, 0, core.SetAllRoles, core.Read);
+                                    DirectionResult applied = RouteApplier.Apply(EndpointTarget.For(desired), audio, 0, core.SetAllRoles, core.Read);
                                     audio = applied.Snapshot; if (applied.Changed) audioReads++;
                                     outputSwitchError = applied.Error;
                                 }
@@ -186,13 +247,14 @@ namespace AudioFollow
                                 capture.Defaults.All(id => id == desiredMicrophone.Id)) inputSwitchError = null;
                             if (settings.SwitchMicrophone && targets != null && !targets.Microphone.KeepCurrent && inputReadError == null)
                             {
-                                if (desiredMicrophone == null) microphoneError = "目标麦克风不可用或名称重复，已保留当前输入。请在设备设置中选择。";
-                                else if (capture.Defaults.Any(id => id != desiredMicrophone.Id))
+                                if (desiredMicrophone == null && !settling && !(discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred))
+                                    microphoneError = "目标麦克风不可用，已保留当前输入。请在设备设置中选择。";
+                                if (desiredMicrophone != null && capture.Defaults.Any(id => id != desiredMicrophone.Id))
                                 {
                                     if (now >= nextMicrophoneSwitch)
                                     {
                                         nextMicrophoneSwitch = now + 2000;
-                                        DirectionResult applied = RouteApplier.Apply(targets.Microphone, capture, 1, microphones.SetAllRoles, microphones.Read);
+                                        DirectionResult applied = RouteApplier.Apply(EndpointTarget.For(desiredMicrophone), capture, 1, microphones.SetAllRoles, microphones.Read);
                                         capture = applied.Snapshot; inputSwitchError = applied.Error;
                                     }
                                     microphoneError = inputSwitchError;
@@ -201,13 +263,15 @@ namespace AudioFollow
                             status = new SwitchStatus {
                                 ProcessId = processId, UpdatedUtc = DateTime.UtcNow.ToString("o"),
                                 Mode = mode.ToString(), Link = link.State.ToString(), Evidence = link.Reason,
-                                Trigger = settings.Trigger, StableLink = session.StableState.ToString(),
+                                Trigger = settings.Trigger, StableLink = (settings.AutomaticSetupPending ? LinkState.Unknown : stableLink).ToString(),
                                 ObservedUtc = link.ObservedUtc.ToString("o"), DetectorGeneration = session.Generation,
                                 RawFrame = link.Raw, Message = message, Error = error,
                                 HeadsetEndpointId = headset == null ? null : headset.Id,
                                 MonitorEndpointId = monitor == null ? null : monitor.Id,
                                 ReferenceEndpointId = reference == null ? null : reference.Id,
                                 SwitchMicrophone = settings.SwitchMicrophone,
+                                WaitingForSavedDevice = waitingForSaved,
+                                SuggestedHeadset = suggestedHeadset, SuggestedSpeaker = suggestedSpeaker,
                                 OutputKeepCurrent = targets != null && targets.Output.KeepCurrent,
                                 MicrophoneKeepCurrent = targets != null && targets.Microphone.KeepCurrent,
                                 HeadsetMicrophoneId = headsetMicrophone == null ? null : headsetMicrophone.Id,
@@ -215,8 +279,8 @@ namespace AudioFollow
                                 MicrophoneError = microphoneError,
                                 DefaultIds = audio.Defaults, DefaultNames = audio.Defaults.Select(audio.NameOf).ToArray(),
                                 CaptureDefaultIds = capture.Defaults, CaptureDefaultNames = capture.Defaults.Select(capture.NameOf).ToArray(),
-                                Endpoints = audio.Endpoints.ToArray(),
-                                CaptureEndpoints = capture.Endpoints.ToArray(),
+                                Endpoints = audio.AllEndpoints.ToArray(),
+                                CaptureEndpoints = capture.AllEndpoints.ToArray(),
                                 HotkeyToggleRegistered = hotkeyToggle, HotkeyAutomaticRegistered = hotkeyAutomatic,
                                 WorkerIterations = iterations, AudioReads = audioReads, StatusWrites = statusWrites
                             };
@@ -225,8 +289,9 @@ namespace AudioFollow
                                 " | micFollow=" + settings.SwitchMicrophone + " | " + error + " | " + microphoneError;
                             bool changed = entry != lastLog;
                             if (changed) { AppFiles.Log(entry + " | " + link.Reason); lastLog = entry; }
-                            string uiKey = entry + "|" + link.Reason + "|" + session.StableState + "|" + settings.Trigger.DeviceId + "|" + hotkeyToggle + "|" + hotkeyAutomatic + "|" +
-                                string.Join("|", audio.Endpoints.Concat(capture.Endpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name));
+                            string uiKey = entry + "|" + link.Reason + "|" + stableLink + "|" + link.DeviceId + "|" + settings.Trigger.DeviceId + "|" + hotkeyToggle + "|" + hotkeyAutomatic + "|" +
+                                (suggestedHeadset == null ? "" : suggestedHeadset.Id) + "|" + (suggestedSpeaker == null ? "" : suggestedSpeaker.Id) + "|" +
+                                string.Join("|", audio.AllEndpoints.Concat(capture.AllEndpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name + ":" + e.StableId));
                             if (uiKey != lastUiKey) { lastUiKey = uiKey; NotifyStatus(); }
                             if (now >= nextWrite || changed || requested)
                             {
@@ -258,13 +323,21 @@ namespace AudioFollow
                             if (microphones != null) { microphones.Dispose(); microphones = null; }
                             wake.WaitOne(1500);
                         }
-                        WaitHandle ready = session.Ready;
+                        WaitHandle ready = automaticMonitor == null ? session.Ready : automaticMonitor.Ready;
                         int wait = session.NextCheckMs(clock.ElapsedMilliseconds);
+                        if (automaticMonitor != null) wait = Math.Min(wait, 500);
+                        long remainingSettle = settleUntil - clock.ElapsedMilliseconds;
+                        if (remainingSettle > 0) wait = Math.Min(wait, (int)remainingSettle);
                         if (ready == null) wake.WaitOne(wait);
                         else WaitHandle.WaitAny(new WaitHandle[] { wake, ready }, wait);
                     }
                 }
-                finally { if (core != null) core.Dispose(); if (microphones != null) microphones.Dispose(); }
+                finally
+                {
+                    if (automaticMonitor != null) automaticMonitor.Dispose();
+                    if (core != null) core.Dispose();
+                    if (microphones != null) microphones.Dispose();
+                }
             }
         }
 

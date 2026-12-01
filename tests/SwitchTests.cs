@@ -131,7 +131,7 @@ class SwitchTests
     }
     static int Main()
     {
-        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
+        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); AutomaticHeadsetTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
     }
 
@@ -289,5 +289,85 @@ class SwitchTests
         output.Defaults = new[] { "speaker", "speaker", "other" };
         result = RouteApplier.Apply(outputTarget, output, 0, delegate { }, delegate { return output; });
         Check(result.Error != null, "readback disagreement is reported per direction");
+    }
+
+    static void AutomaticHeadsetTests()
+    {
+        var usb = new Endpoint { Id = "usb", State = 1, FormFactor = 5, Transport = "USB",
+            ContainerId = "7c3083f3-1035-4d6e-91e8-fcd88af40ca8" };
+        var wired = new Endpoint { Id = "wired", State = 1, FormFactor = 3, Transport = "Analog" };
+        var wireless = new Endpoint { Id = "wireless", State = 1, FormFactor = 3, Transport = "Bluetooth",
+            ContainerId = "f3b2988f-d072-4043-a61c-454360f0a49e" };
+        var speaker = new Endpoint { Id = "speaker", State = 1, FormFactor = 1, Transport = "Analog" };
+        var callOutput = new Endpoint { Id = "handsfree", State = 1, FormFactor = 5, Transport = "Bluetooth",
+            ContainerId = wireless.ContainerId, HandsFree = true };
+        var output = new AudioSnapshot { Endpoints = new List<Endpoint> { usb, wired, wireless, speaker, callOutput },
+            Defaults = new[] { speaker.Id, speaker.Id, speaker.Id } };
+        var paired = new BluetoothRecord { ContainerId = wireless.ContainerId, ProtocolId = BluetoothIdentity.Classic, Connected = false };
+        var headsets = AutomaticHeadsetMonitor.Observe(output, null, new[] { paired }, true, true, null, LinkState.Unknown);
+        Check(headsets.Single(item => item.Output == usb).SuggestionOnly, "unconfirmed USB headset can be recommended without assuming a live wireless link");
+        Check(!headsets.Any(item => item.Output == callOutput || item.Output == speaker), "speaker and separately identified hands-free render are excluded from automatic selection");
+        Check(headsets.Single(item => item.Output == wireless).State == LinkState.Disconnected, "paired Bluetooth headset must actually be connected");
+        Check(AutomaticHeadsetRouting.Suggest(headsets, speaker.Id) == wired, "setup recommends a known connected headset before an unconfirmed USB headset");
+        Check(AutomaticHeadsetRouting.SuggestSpeaker(output, headsets) == speaker, "setup suggests the current speaker as a fallback");
+
+        paired.Connected = true;
+        headsets = AutomaticHeadsetMonitor.Observe(output, null, new[] { paired }, true, true, null, LinkState.Unknown);
+        Check(AutomaticHeadsetRouting.Suggest(headsets, speaker.Id) == wireless, "setup prefers the connected Bluetooth headset when wired and Bluetooth headsets are both available");
+        output.Endpoints.Add(new Endpoint { Id = "display", State = 1, FormFactor = 9 });
+        output.Defaults[1] = wireless.Id;
+        Check(AutomaticHeadsetRouting.SuggestSpeaker(output, headsets, speaker.Id) == speaker,
+            "setup remembers the original speaker when Windows defaults to the newly connected headset");
+        Check(AutomaticHeadsetMonitor.Observe(output, usb, new[] { paired }, true, true, null, LinkState.Unknown)
+            .Any(item => item.Output == usb && !item.SuggestionOnly), "an explicitly chosen USB headset participates in automatic routing");
+        Check(AutomaticHeadsetMonitor.Observe(output, usb, new[] { paired }, true, true, usb.ContainerId, LinkState.Disconnected)
+            .Single(item => item.Output == usb).State == LinkState.Disconnected, "supported wireless receiver must report the headset on before automatic routing");
+        usb.TransportInstanceId = @"USB\VID_1532&PID_0552&MI_00";
+        Check(AutomaticHeadsetMonitor.Observe(output, usb, new[] { paired }, true, true, null, LinkState.Unknown)
+            .Single(item => item.Output == usb).State == LinkState.Unknown, "known wireless receiver does not use USB presence when power status is unavailable");
+
+        var routing = new AutomaticHeadsetRouting();
+        var onlyWired = headsets.Where(item => item.Output == wired).ToArray();
+        routing.Update(onlyWired, null, speaker.Id, false, false, 0);
+        Check(routing.Output == null && routing.State == LinkState.Unknown, "a new headset is observed before any automatic change");
+        routing.Update(onlyWired, null, speaker.Id, false, false, 500);
+        Check(routing.Output == wired, "stable wired connection is selected automatically");
+        routing.Update(headsets, null, wired.Id, false, false, 600);
+        routing.Update(headsets, null, wired.Id, false, false, 1100);
+        Check(routing.Output == wired, "a later Bluetooth connection leaves the current headset alone when switching is off");
+
+        routing = new AutomaticHeadsetRouting();
+        routing.Update(onlyWired, null, speaker.Id, true, false, 0);
+        routing.Update(onlyWired, null, speaker.Id, true, false, 500);
+        routing.Update(headsets, null, wired.Id, true, false, 600);
+        routing.Update(headsets, null, wired.Id, true, false, 1100);
+        Check(routing.Output == wireless, "a newly connected second headset takes over when the option is enabled");
+        routing.Update(onlyWired, null, wireless.Id, true, false, 1200);
+        Check(routing.State == LinkState.Unknown, "a brief dropout does not switch to the other headset");
+        routing.Update(headsets, null, wireless.Id, true, false, 1250);
+        Check(routing.Output == wireless, "a returning headset survives a brief dropout without another decision");
+        routing.Update(onlyWired, null, wireless.Id, true, false, 1300);
+        routing.Update(onlyWired, null, wireless.Id, true, false, 2800);
+        Check(routing.Output == wired, "when the second headset disconnects the first still connected headset plays");
+        routing.Update(new HeadsetObservation[0], null, wired.Id, true, false, 2900);
+        Check(routing.State == LinkState.Unknown, "temporary headset loss does not send audio to speakers");
+        routing.Update(new HeadsetObservation[0], null, wired.Id, true, false, 4400);
+        Check(SwitchPlanner.Decide(SwitchMode.Automatic, routing.State, true) == Route.Monitor, "confirmed loss of the last headset uses the existing speaker fallback");
+        routing.Update(new HeadsetObservation[0], null, speaker.Id, true, true, 4500);
+        Check(routing.State == LinkState.Unknown, "startup and resume grace prevent acting on incomplete discovery");
+
+        var original = new Endpoint { Id = "former", Name = "Same name", State = 4, StableId = "Original" };
+        var replacement = new Endpoint { Id = "new", Name = original.Name, State = 1, StableId = "Original" };
+        var wrong = new Endpoint { Id = "other", Name = original.Name, State = 1, StableId = "original" };
+        var previous = EndpointTarget.For(original);
+        output.Endpoints = new List<Endpoint> { original, replacement, wrong };
+        Check(previous.Resolve(output, 0) == null && previous.Resolve(output, 0, true) == replacement, "stable endpoint recovery waits and compares the opaque ID exactly");
+        output.Endpoints.Add(new Endpoint { Id = "duplicate", State = 2, StableId = original.StableId });
+        Check(previous.Resolve(output, 0, true) == null, "recovery declines ambiguous stable identities even if only one alternative is active");
+        output.Endpoints.RemoveAt(output.Endpoints.Count - 1);
+        original.State = 8;
+        Check(previous.Resolve(output, 0, true) == null, "an unplugged pinned endpoint is not rebound");
+        original.State = 1;
+        Check(previous.Resolve(output, 0, true) == original, "original active endpoint is preferred to the recovered identity");
     }
 }

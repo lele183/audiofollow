@@ -3,11 +3,14 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AudioFollow;
 
 class UiPreview
 {
+    const int WmMouseWheel = 0x020A;
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
     [STAThread]
     static int Main(string[] args)
     {
@@ -44,7 +47,9 @@ class UiPreview
             state.DefaultIds = Enumerable.Repeat("headset", 3).ToArray(); state.CaptureDefaultNames = Enumerable.Repeat(Settings.HeadsetMicrophoneName, 3).ToArray();
             state.CaptureDefaultIds = Enumerable.Repeat("headset-mic", 3).ToArray(); Capture(form, folder, "ui-headset");
             state.MicrophoneError = "目标麦克风暂不可用，已保留当前输入。"; Capture(form, folder, "ui-microphone-error"); state.MicrophoneError = null;
-            form.ClientSize = new Size(860, 1100); form.SetDevicesExpanded(true); Application.DoEvents();
+            form.ClientSize = new Size(860, 620); form.SetDevicesExpanded(true); Application.DoEvents();
+            CheckWheelScrolling(form);
+            form.ClientSize = new Size(860, 1100); Application.DoEvents();
             Assert(Descendants(form).OfType<ComboBox>().Count() == 7, "seven selectors including trigger type and identity");
             Capture(form, folder, "ui-settings-hid");
             CheckBox follow = Descendants(form).OfType<CheckBox>().Single(c => c.Text == "麦克风也自动跟随");
@@ -70,8 +75,69 @@ class UiPreview
             form.ClientSize = new Size(860, 1100); form.SetDevicesExpanded(true); form.Scale(new SizeF(1.5F, 1.5F)); Capture(form, folder, "ui-scaled");
             form.Close(); Assert(!form.IsDisposed && !form.Visible, "close hides to tray"); form.AllowClose = true;
         }
-        Console.WriteLine("PASS UI: 10 layouts; all modes; draft isolation; read-only inspection; USB/Bluetooth recommendations; fallback preservation; Keep; long names; missing devices; 150% scaling; close-to-tray.");
+        FirstSetup(state, folder);
+        Console.WriteLine("PASS UI: 11 layouts; all modes; draft isolation; read-only inspection; USB/Bluetooth recommendations; fallback preservation; Keep; long names; missing devices; 150% scaling; close-to-tray; first setup and second-headset option.");
         return 0;
+    }
+    static void FirstSetup(SwitchStatus state, string folder)
+    {
+        var wired = new Endpoint { Id = "setup-wired", Name = "有线耳机", State = 1 };
+        var bluetooth = new Endpoint { Id = "setup-bluetooth", Name = "蓝牙耳机", State = 1 };
+        var speaker = new Endpoint { Id = "setup-speaker", Name = "桌面扬声器", State = 1 };
+        state.Mode = "Automatic"; state.Link = "Unknown"; state.StableLink = "Unknown";
+        state.Endpoints = new[] { wired, bluetooth, speaker };
+        state.SuggestedHeadset = wired; state.SuggestedSpeaker = speaker;
+        Settings saved = null;
+        using (var form = new SettingsForm(() => state, mode => { }, () => { }, Settings.Fresh(), value => saved = value, false))
+        {
+            form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-3000, -3000);
+            form.ClientSize = new Size(860, 1100); form.Show(); Application.DoEvents();
+            Capture(form, folder, "ui-first-setup");
+            ComboBox selected = Selector(form, "连接时声音输出");
+            CheckBox switchToNew = Descendants(form).OfType<CheckBox>().Single(control => control.Text == "连上另一副耳机时，自动换过去");
+            Assert(selected.Visible && selected.Text == wired.Name && Selector(form, "断开时声音输出").Text == speaker.Name,
+                "fresh setup opens and preselects headset and speaker suggestions");
+            Assert(!Selector(form, "触发设备").Visible && switchToNew.Visible && !switchToNew.Checked &&
+                !Descendants(form).OfType<CheckBox>().Single(control => control.Text == "麦克风也自动跟随").Checked && saved == null,
+                "first setup keeps manual controls hidden and uses safe defaults without saving");
+            state.SuggestedHeadset = bluetooth; form.RefreshStatus();
+            Assert(selected.Text == bluetooth.Name, "same device list updates the recommendation when connection evidence changes");
+            selected.SelectedIndex = Enumerable.Range(0, selected.Items.Count).Single(index => selected.Items[index].ToString() == wired.Name);
+            state.SuggestedHeadset = null; form.RefreshStatus();
+            state.SuggestedHeadset = bluetooth; form.RefreshStatus();
+            Assert(selected.Text == wired.Name, "new recommendations do not overwrite a manual first-setup choice");
+            switchToNew.Checked = true;
+            Button(form, "保存并应用").PerformClick();
+            Assert(saved != null && !saved.AutomaticSetupPending && saved.Trigger.Kind == TriggerKind.Automatic &&
+                saved.Connected.Output.EndpointId == wired.Id && saved.Disconnected.Output.EndpointId == speaker.Id &&
+                saved.SwitchToNewHeadset, "saving activates automatic mode and remembers both outputs and second-headset option");
+            form.AllowClose = true;
+        }
+    }
+    static void CheckWheelScrolling(SettingsForm form)
+    {
+        var scroll = (Panel)form.Controls[0];
+        scroll.AutoScrollPosition = Point.Empty;
+        Application.DoEvents();
+        Assert(scroll.VerticalScroll.Visible, "expanded settings require vertical scrolling at default height");
+        foreach (string name in new[] { "连接方式", "触发设备", "连接时声音输出", "连接时麦克风", "断开时声音输出", "断开时麦克风", "关联播放设备" })
+        {
+            ComboBox combo = Selector(form, name);
+            int before = combo.SelectedIndex;
+            combo.Focus();
+            scroll.AutoScrollPosition = Point.Empty;
+            SendMessage(combo.Handle, WmMouseWheel, (IntPtr)(-120 << 16), IntPtr.Zero);
+            Application.DoEvents();
+            Assert(combo.SelectedIndex == before, "wheel down on closed combo preserves selection: " + name);
+            int scrolled = -scroll.AutoScrollPosition.Y;
+            Assert(scrolled > 0, "wheel down on closed combo scrolls page: " + name);
+            SendMessage(combo.Handle, WmMouseWheel, (IntPtr)(120 << 16), IntPtr.Zero);
+            Application.DoEvents();
+            Assert(combo.SelectedIndex == before, "wheel up on closed combo preserves selection: " + name);
+            Assert(-scroll.AutoScrollPosition.Y < scrolled, "wheel up on closed combo scrolls page back: " + name);
+        }
+        Assert(!Descendants(form).OfType<Label>().Any(l => l.Text == "待保存"), "wheel scrolling over combos does not mark settings dirty");
+        scroll.AutoScrollPosition = Point.Empty;
     }
     static void Assert(bool value, string name) { if (!value) throw new Exception("FAIL " + name); }
     static ComboBox Selector(Control root, string name) { return Descendants(root).OfType<ComboBox>().Single(c => c.AccessibleName == name); }

@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("AudioFollow - Voice and playback routing")]
 [assembly: System.Reflection.AssemblyDescription("Automatic playback and microphone routing for Windows 11")]
 [assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.1")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.2")]
 [assembly: System.Runtime.InteropServices.ComVisible(false)]
 
 namespace AudioFollow
@@ -55,7 +55,7 @@ namespace AudioFollow
                     }
                     try
                     {
-                        AppFiles.Log("START version=1.3.0-preview.1; process=" + Process.GetCurrentProcess().Id);
+                        AppFiles.Log("START version=1.3.0-preview.2; process=" + Process.GetCurrentProcess().Id);
                         Application.EnableVisualStyles();
                         Application.SetCompatibleTextRenderingDefault(false);
                         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);

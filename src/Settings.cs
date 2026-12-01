@@ -18,12 +18,27 @@ namespace AudioFollow
         public string MonitorEndpointId = "";
         public string ReferenceEndpointId = "";
         public bool SwitchMicrophone = true;
+        public bool AutomaticSetupPending;
+        public bool SwitchToNewHeadset;
         public string HeadsetMicrophoneId = "";
         public string FallbackMicrophoneId = "";
         public int SchemaVersion;
         public TriggerSettings Trigger;
         public RouteTargets Connected;
         public RouteTargets Disconnected;
+        public EndpointTarget ReferenceTarget;
+
+        public static Settings Fresh()
+        {
+            return new Settings {
+                SchemaVersion = 3,
+                Trigger = new TriggerSettings { Kind = TriggerKind.Automatic, DisplayName = "自动识别耳机" },
+                AutomaticSetupPending = true,
+                SwitchMicrophone = false,
+                Connected = new RouteTargets { Output = new EndpointTarget() },
+                Disconnected = new RouteTargets()
+            };
+        }
 
         public Settings Copy() { return Json.Decode<Settings>(Json.Encode(this)); }
 
@@ -39,10 +54,14 @@ namespace AudioFollow
                 Output = LegacyTarget(output, MonitorEndpointId, MonitorName, 0),
                 Microphone = LegacyTarget(input, FallbackMicrophoneId, FallbackMicrophoneName, 1)
             };
-            if (string.IsNullOrEmpty(value.ReferenceEndpointId) && output != null)
+            if (value.Trigger.Kind == TriggerKind.Hid && value.ReferenceTarget == null)
             {
-                Endpoint reference = ResolveDevice(output, "", ReferenceName, 0);
-                if (reference != null) value.ReferenceEndpointId = reference.Id;
+                Endpoint reference = ResolveDevice(output, value.ReferenceEndpointId, ReferenceName, 0);
+                if (reference != null)
+                {
+                    value.ReferenceTarget = EndpointTarget.For(reference);
+                    value.ReferenceEndpointId = reference.Id;
+                }
             }
             value.SchemaVersion = 3;
             return value;
@@ -50,14 +69,14 @@ namespace AudioFollow
 
         static EndpointTarget LegacyTarget(AudioSnapshot snapshot, string id, string name, int flow)
         {
-            Endpoint found = snapshot == null ? null : ResolveDevice(snapshot, id, name, flow);
-            return new EndpointTarget { EndpointId = found == null ? id : found.Id, DisplayName = found == null ? name : found.Name };
+            Endpoint found = ResolveDevice(snapshot, id, name, flow);
+            return found == null ? new EndpointTarget { EndpointId = id, DisplayName = name } : EndpointTarget.For(found);
         }
 
         public static Settings Load()
         {
             string source = File.Exists(AppFiles.SettingsFile) ? AppFiles.SettingsFile : AppFiles.LegacySettingsFile;
-            if (!File.Exists(source)) return new Settings();
+            if (!File.Exists(source)) return Fresh();
             try
             {
                 Settings value = Json.Decode<Settings>(File.ReadAllText(source, Encoding.UTF8));
@@ -66,7 +85,7 @@ namespace AudioFollow
             }
             catch (Exception ex)
             {
-                if (source == AppFiles.LegacySettingsFile) return new Settings();
+                if (source == AppFiles.LegacySettingsFile) return Fresh();
                 string backup = AppFiles.SettingsFile + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 try
                 {
@@ -74,7 +93,7 @@ namespace AudioFollow
                     AppFiles.Log("SETTINGS invalid; moved to " + backup + ": " + ex.Message);
                 }
                 catch (Exception back) { AppFiles.Log("SETTINGS invalid and could not be preserved: " + back.Message); }
-                return new Settings();
+                return Fresh();
             }
         }
 
@@ -96,7 +115,7 @@ namespace AudioFollow
         {
             if (Trigger == null || !Enum.IsDefined(typeof(TriggerKind), Trigger.Kind))
                 throw new InvalidDataException("请选择连接方式。");
-            if (Trigger.Kind != TriggerKind.Hid && string.IsNullOrEmpty(Trigger.DeviceId))
+            if (Trigger.Kind != TriggerKind.Hid && Trigger.Kind != TriggerKind.Automatic && string.IsNullOrEmpty(Trigger.DeviceId))
                 throw new InvalidDataException("请选择触发设备。");
             if (Trigger.Kind == TriggerKind.UsbAudio && !DeviceIdentity.ValidContainer(Trigger.ContainerId))
                 throw new InvalidDataException("设备没有可用的固定容器标识，请重新选择。");
@@ -105,31 +124,42 @@ namespace AudioFollow
             if (Connected == null || Disconnected == null || Connected.Output == null || Connected.Microphone == null ||
                 Disconnected.Output == null || Disconnected.Microphone == null)
                 throw new InvalidDataException("请为两组声音输出和麦克风选择设备或「保持当前」。");
-            if (requireTargets && new[] { Connected.Output, Connected.Microphone, Disconnected.Output, Disconnected.Microphone }
-                .Any(t => !t.KeepCurrent && string.IsNullOrEmpty(t.EndpointId)))
+            bool pendingAutomaticOutput = Trigger.Kind == TriggerKind.Automatic && AutomaticSetupPending;
+            if (requireTargets && ((!pendingAutomaticOutput && MissingTarget(Connected.Output)) ||
+                MissingTarget(Connected.Microphone) || MissingTarget(Disconnected.Output) || MissingTarget(Disconnected.Microphone)))
                 throw new InvalidDataException("有设备尚未选择，请指定设备或明确选择「保持当前」。");
             SchemaVersion = 3;
         }
 
-        public Endpoint Resolve(AudioSnapshot snapshot, string kind)
+        static bool MissingTarget(EndpointTarget target)
+        { return !target.KeepCurrent && string.IsNullOrEmpty(target.EndpointId); }
+
+        public Endpoint Resolve(AudioSnapshot snapshot, string kind, bool allowRebind = false)
         {
+            if (kind == "reference" && ReferenceTarget != null)
+                return ReferenceTarget.Resolve(snapshot, 0, allowRebind);
             if (kind != "reference" && Connected != null && Disconnected != null)
-                return (kind == "headset" ? Connected : Disconnected).Output.Resolve(snapshot, 0);
+                return (kind == "headset" ? Connected : Disconnected).Output.Resolve(snapshot, 0, allowRebind);
+            if (Trigger != null && Trigger.Kind == TriggerKind.Automatic) return null;
             string id = kind == "headset" ? HeadsetEndpointId : kind == "monitor" ? MonitorEndpointId : ReferenceEndpointId;
             string name = kind == "headset" ? HeadsetName : kind == "monitor" ? MonitorName : ReferenceName;
             return ResolveDevice(snapshot, id, name, 0);
         }
 
-        public Endpoint ResolveMicrophone(AudioSnapshot snapshot, bool headset)
+        public Endpoint ResolveMicrophone(AudioSnapshot snapshot, bool headset, bool allowRebind = false)
         {
-            if (Connected != null && Disconnected != null) return (headset ? Connected : Disconnected).Microphone.Resolve(snapshot, 1);
+            if (Connected != null && Disconnected != null)
+                return (headset ? Connected : Disconnected).Microphone.Resolve(snapshot, 1, allowRebind);
+            if (Trigger != null && Trigger.Kind == TriggerKind.Automatic) return null;
             return ResolveDevice(snapshot, headset ? HeadsetMicrophoneId : FallbackMicrophoneId,
                 headset ? HeadsetMicrophoneName : FallbackMicrophoneName, 1);
         }
 
         static Endpoint ResolveDevice(AudioSnapshot snapshot, string id, string name, int flow)
         {
-            if (!string.IsNullOrEmpty(id)) return snapshot.Endpoints.FirstOrDefault(e => e.Id == id && e.Active && e.Flow == flow);
+            if (snapshot == null) return null;
+            if (!string.IsNullOrEmpty(id))
+                return snapshot.Endpoints.FirstOrDefault(e => DeviceIdentity.Same(e.Id, id) && e.Active && e.Flow == flow);
             Endpoint[] matches = snapshot.Endpoints.Where(e => e.Active && e.Flow == flow && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
             return matches.Length == 1 ? matches[0] : null;
         }
@@ -138,14 +168,27 @@ namespace AudioFollow
     public sealed class EndpointTarget
     {
         public bool KeepCurrent;
-        public string EndpointId = "", DisplayName = "";
-        public Endpoint Resolve(AudioSnapshot snapshot, int flow)
+        public string EndpointId = "", DisplayName = "", StableId;
+        public Endpoint Resolve(AudioSnapshot snapshot, int flow, bool allowRebind = false)
         {
-            return KeepCurrent || snapshot == null ? null :
-                snapshot.Endpoints.FirstOrDefault(e => DeviceIdentity.Same(e.Id, EndpointId) && e.Active && e.Flow == flow);
+            if (KeepCurrent || snapshot == null || string.IsNullOrEmpty(EndpointId)) return null;
+            Endpoint original = snapshot.AllEndpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, EndpointId));
+            if (original != null && original.Active) return original;
+            if (!allowRebind || string.IsNullOrEmpty(StableId) || (original != null && original.State != 4)) return null;
+
+            Endpoint match = null;
+            foreach (Endpoint endpoint in snapshot.AllEndpoints)
+            {
+                if (endpoint.Flow != flow || DeviceIdentity.Same(endpoint.Id, EndpointId) ||
+                    !string.Equals(endpoint.StableId, StableId, StringComparison.Ordinal)) continue;
+                if (match != null) return null;
+                match = endpoint;
+            }
+            return match != null && match.Active && !string.IsNullOrEmpty(match.Id) ? match : null;
         }
         public static EndpointTarget Keep() { return new EndpointTarget { KeepCurrent = true, DisplayName = "保持当前" }; }
-        public static EndpointTarget For(Endpoint endpoint) { return new EndpointTarget { EndpointId = endpoint.Id, DisplayName = endpoint.Name }; }
+        public static EndpointTarget For(Endpoint endpoint)
+        { return new EndpointTarget { EndpointId = endpoint.Id, DisplayName = endpoint.Name, StableId = endpoint.StableId }; }
     }
 
     public sealed class RouteTargets

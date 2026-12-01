@@ -6,7 +6,7 @@ using System.Threading;
 
 namespace AudioFollow
 {
-    public enum TriggerKind { Hid, UsbAudio, Bluetooth }
+    public enum TriggerKind { Hid, UsbAudio, Bluetooth, Automatic }
 
     public sealed class TriggerSettings
     {

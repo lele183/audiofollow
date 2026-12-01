@@ -2,13 +2,13 @@
 
 选择一个触发设备，让 Windows 11 的声音输出和麦克风随连接状态切换。原生中文托盘应用，使用 .NET Framework 4.8，无联网服务、遥测或额外运行时。
 
-**v1.3.0-preview.1 是预览版。** 已完成自动检查和本机状态、路由验证；本轮尚未重新完成耳机物理开关机、USB 物理插拔、蓝牙真实连接/断开及睡眠恢复验收。v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
+**v1.3.0-preview.2 是预览版。** 在 v1.3 预览版基础上新增首次打开自动识别耳机、重启/睡眠恢复时的 Windows StableId 唯一找回，以及未展开下拉框防误滚轮保护；v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
 
 ![AudioFollow 设置界面，模拟设备数据](docs/ui-v1.3.png)
 
 ## 下载与安装
 
-从 [v1.3 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.1) 下载 `AudioFollow-v1.3.0-preview.1-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
+从 [v1.3.0-preview.2 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.2) 下载 `AudioFollow-v1.3.0-preview.2-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
@@ -18,7 +18,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
 
 ## 跟随哪个设备
 
-展开“配置设备”，先选择连接方式，再选择触发设备：
+第一次打开时，连接蓝牙耳机或插上耳机。声随会尝试帮你选好耳机和断开后使用的扬声器，保存后自动跟随。已有耳机在用时会继续使用，开启「连上另一副耳机时，自动换过去」后才会换到新连上的耳机。需要在多副可用耳机中选择时，优先你选好的耳机，其他条件相同时稍优先蓝牙。最后一副耳机断开后回到选好的扬声器。
+
+旧配置继续使用原来的连接方式。也可以展开「配置设备」，自行选择连接方式和触发设备：
 
 | 连接方式 | 连接依据 | 适用范围 |
 | --- | --- | --- |
@@ -30,9 +32,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
 
 分别选择“设备连接时”和“设备断开时”的输出与麦克风。可明确选择“保持当前”，例如蓝牙音箱只切输出。新触发设备只在容器关联唯一时推荐连接目标，多个候选须自行选择；备用输出和备用麦克风保留原选择。
 
-**编辑和“检查选中设备”不会应用配置。** 点击“保存并应用”后才替换检测器；麦克风跟随开关同样需要保存。登录启动复选框单独即时生效。设备列表未完整枚举时可显示已收到的候选，稍后可刷新。
+**编辑和“检查选中设备”不会应用配置。** 点击“保存并应用”后才替换检测器；麦克风跟随开关同样需要保存。登录启动复选框单独即时生效。设备列表未完整枚举时可显示已收到的候选，稍后可刷新。设置页的下拉框在未展开时不响应滚轮改选，滚动鼠标滚轮会平滑滚动页面，避免浏览时误改设备。
 
-设备按固定标识绑定，名称只用于展示。同名或驱动重装后的设备不会自动替代保存的设备。指定目标暂不可用时保留该方向当前默认设备，并显示错误；另一个方向独立处理。
+启动和睡眠恢复时会先等待已保存的设备就绪。如果设备 ID 变化，只有保存过且能唯一匹配的 Windows 稳定标识可以用来找回同一设备。名称只用于展示。指定目标暂不可用时保留该方向当前默认设备；另一个方向独立处理。
 
 ## 模式与保护行为
 
@@ -63,8 +65,8 @@ Windows 11 x64、.NET Framework 4.8、Windows 10/11 SDK（UnionMetadata）及 .N
 
 ```powershell
 .\Build.ps1      # dist\AudioFollow
-.\Test.ps1       # 88 项离线检查，包含原有 39 项
-.\Preview.ps1    # 10 种模拟 UI 布局和交互检查，不改变默认设备
+.\Test.ps1       # 112 项离线检查
+.\Preview.ps1    # 11 种模拟 UI 布局、交互与防误滚轮检查，不改变默认设备
 .\Package.ps1    # 构建、离线检查、ZIP、SHA-256
 # 以下为主动实机验收，会临时修改真实默认设备；先退出托盘程序
 .\tools\Verify-Hardware.ps1 -Run

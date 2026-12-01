@@ -9,6 +9,7 @@ namespace AudioFollow
     {
         public static TriggerCandidate[] List(TriggerKind kind, AudioSnapshot output, AudioSnapshot input, CancellationToken cancel)
         {
+            if (kind == TriggerKind.Automatic) return new TriggerCandidate[0];
             if (kind == TriggerKind.Hid) return TriggerCatalog.HidDevices(output);
             if (kind == TriggerKind.UsbAudio) return TriggerCatalog.Usb(output, input);
             using (var signal = new AutoResetEvent(false))
@@ -36,6 +37,8 @@ namespace AudioFollow
 
         public static TriggerReading Check(TriggerSettings settings, AudioSnapshot output, AudioSnapshot input, CancellationToken cancel)
         {
+            if (settings.Kind == TriggerKind.Automatic)
+                return TriggerReading.Make(LinkState.Unknown, "请在声随设置里查看当前识别到的耳机。", "");
             using (var signal = new AutoResetEvent(false))
             using (var detector = TriggerCatalog.Create(settings, delegate { signal.Set(); }))
             {

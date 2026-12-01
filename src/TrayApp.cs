@@ -29,7 +29,7 @@ namespace AudioFollow
                 if (m.WParam.ToInt32() == 2) engine.SetMode(SwitchMode.Automatic);
             }
             else if (m.Msg == 0x0218 && (m.WParam.ToInt32() == 7 || m.WParam.ToInt32() == 18))
-                engine.Reconnect();
+                engine.Resume();
             else if (m.Msg == 0x0219 && (m.WParam.ToInt32() == 0x8000 || m.WParam.ToInt32() == 0x8004))
                 engine.Reconnect();
             else if (m.Msg == 0x8001) show();
@@ -77,8 +77,8 @@ namespace AudioFollow
             ipc = new Ipc(HandleCommand);
             engine.StatusChanged += ScheduleUpdate;
             UpdateStatus();
-            AppFiles.Log("START version=1.3.0-preview.1; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
-            if (!background) ShowSettings();
+            AppFiles.Log("START version=1.3.0-preview.2; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
+            if (!background || settings.AutomaticSetupPending) ShowSettings();
         }
 
         void ScheduleUpdate()
@@ -93,7 +93,7 @@ namespace AudioFollow
                 System.Threading.Interlocked.Exchange(ref updatePending, 0);
                 if (exiting) return;
                 SwitchStatus status = engine.Status;
-                string text = "声随 · " + LinkText(status.Link);
+                string text = "声随 · " + (settings.AutomaticSetupPending ? "等待设置耳机" : LinkText(status.Link));
                 text = text.Length > 63 ? text.Substring(0, 63) : text;
                 if (tray.Text != text) tray.Text = text;
                 Icon icon = status.Error == null && status.MicrophoneError == null && (status.Link == "Connected" || status.Link == "Disconnected") ? iconGood : iconUnknown;

@@ -7,9 +7,12 @@ namespace AudioFollow
 {
     public sealed class Endpoint
     {
-        public string Id, Name, Diagnostic, ContainerId, InstanceId, Transport;
+        public string Id, Name, Diagnostic, ContainerId, InstanceId, Transport, TransportInstanceId, StableId;
         public int Flow;
         public uint State;
+        public uint? FormFactor;
+        public bool HandsFree;
+        internal bool HasHandsFreeAncestry, HasMediaAncestry;
         public bool Active { get { return State == 1; } }
         public override string ToString() { return Name + (Active ? "" : " [不可用]"); }
     }
@@ -17,6 +20,8 @@ namespace AudioFollow
     public sealed class AudioSnapshot
     {
         public List<Endpoint> Endpoints = new List<Endpoint>();
+        public List<Endpoint> NotPresentEndpoints = new List<Endpoint>();
+        public IEnumerable<Endpoint> AllEndpoints { get { return Endpoints.Concat(NotPresentEndpoints); } }
         public string[] Defaults = new string[3];
         public string NameOf(string id)
         {
@@ -27,6 +32,14 @@ namespace AudioFollow
 
     public sealed class AudioCore : IDisposable
     {
+        static readonly PropertyKey FriendlyNameKey = new PropertyKey(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
+        static readonly PropertyKey ContainerIdKey = new PropertyKey(new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), 2);
+        static readonly PropertyKey InstanceIdKey = new PropertyKey(new Guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 256);
+        static readonly Guid AudioEndpointFormat = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e");
+        static readonly PropertyKey FormFactorKey = new PropertyKey(AudioEndpointFormat, 0);
+        static readonly PropertyKey StableIdKey = new PropertyKey(AudioEndpointFormat, 12);
+        const ushort VtUi4 = 19, VtLpWstr = 31, VtClsid = 72;
+
         IMMDeviceEnumerator enumerator;
         Notification notification;
         readonly int flow;
@@ -49,8 +62,7 @@ namespace AudioFollow
             IMMDeviceCollection devices = null;
             try
             {
-                // Exclude phantom devices left by removed drivers; retain disabled/unplugged devices.
-                Check(enumerator.EnumAudioEndpoints(flow, 1 | 2 | 8, out devices));
+                Check(enumerator.EnumAudioEndpoints(flow, 0x0F, out devices));
                 uint count;
                 Check(devices.GetCount(out count));
                 for (uint i = 0; i < count; i++)
@@ -68,11 +80,7 @@ namespace AudioFollow
                         try
                         {
                             Check(device.OpenPropertyStore(0, out properties));
-                            var key = new PropertyKey(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
-                            PropVariant value;
-                            Check(properties.GetValue(ref key, out value));
-                            try { name = value.Type == 31 ? Marshal.PtrToStringUni(value.Pointer) : id; }
-                            finally { PropVariantClear(ref value); }
+                            name = (string)ReadProperty(properties, FriendlyNameKey, VtLpWstr, true) ?? id;
                         }
                         catch (COMException ex)
                         {
@@ -82,30 +90,40 @@ namespace AudioFollow
                         var endpoint = new Endpoint { Id = id, Name = name, State = state, Diagnostic = diagnostic, Flow = flow };
                         if (properties != null)
                         {
-                            endpoint.ContainerId = ReadProperty(properties, new PropertyKey(new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), 2));
-                            endpoint.InstanceId = ReadProperty(properties, new PropertyKey(new Guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 256));
+                            endpoint.ContainerId = (string)ReadProperty(properties, ContainerIdKey, VtClsid);
+                            endpoint.InstanceId = (string)ReadProperty(properties, InstanceIdKey, VtLpWstr);
+                            endpoint.FormFactor = (uint?)ReadProperty(properties, FormFactorKey, VtUi4);
+                            endpoint.StableId = (string)ReadProperty(properties, StableIdKey, VtLpWstr);
                         }
-                        DeviceIdentity.Enrich(endpoint);
-                        result.Endpoints.Add(endpoint);
+                        if (state == 4) result.NotPresentEndpoints.Add(endpoint);
+                        else
+                        {
+                            DeviceIdentity.Enrich(endpoint);
+                            result.Endpoints.Add(endpoint);
+                        }
                     }
                     finally { Release(properties); Release(device); }
                 }
+                DeviceIdentity.ConfirmHandsFree(result.Endpoints);
                 for (int role = 0; role < 3; role++) result.Defaults[role] = DefaultId(role);
                 return result;
             }
             finally { Release(devices); }
         }
 
-        static string ReadProperty(IPropertyStore store, PropertyKey key)
+        static object ReadProperty(IPropertyStore store, PropertyKey key, ushort type, bool required = false)
         {
             PropVariant value;
-            if (store.GetValue(ref key, out value) < 0) return null;
+            int result = store.GetValue(ref key, out value);
             try
             {
-                if (value.Type == 31) return Marshal.PtrToStringUni(value.Pointer);
-                if (value.Type == 72 && value.Pointer != IntPtr.Zero)
-                    return ((Guid)Marshal.PtrToStructure(value.Pointer, typeof(Guid))).ToString();
-                return null;
+                if (required) Check(result);
+                if (result < 0 || value.Type != type) return null;
+                if (type == VtUi4) return value.UnsignedValue;
+                if (value.Pointer == IntPtr.Zero) return null;
+                if (type == VtClsid) return ((Guid)Marshal.PtrToStructure(value.Pointer, typeof(Guid))).ToString();
+                string text = Marshal.PtrToStringUni(value.Pointer);
+                return string.IsNullOrEmpty(text) ? null : text;
             }
             finally { PropVariantClear(ref value); }
         }
@@ -211,6 +229,7 @@ namespace AudioFollow
     {
         [FieldOffset(0)] public ushort Type;
         [FieldOffset(8)] public IntPtr Pointer;
+        [FieldOffset(8)] public uint UnsignedValue;
     }
 
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }

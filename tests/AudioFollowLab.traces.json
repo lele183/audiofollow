@@ -1,0 +1,290 @@
+{
+  "Schema": 1,
+  "Scenarios": [
+    {
+      "Name": "reopen-original-active", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"original","Flow":0},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","Flow":0,"State":1}]}
+      ],
+      "Expected": {"RestoreTarget":"original","RestoreA":["Original:original"],"RestoreB":["Original:original"],"RequiredFacts":["ManualBypass"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name": "cold-notpresent-then-same-id", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"original","StableId":"Stable-A","Flow":0},
+      "Events": [{"MonoMs":600,"UtcIso":"2026-01-01T00:00:00.600Z","Kind":"DeviceState","Id":"original","State":1}],
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":4,"StableId":"Stable-A"}]},
+        {"MonoMs":700,"UtcIso":"2026-01-01T00:00:00.700Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":1,"StableId":"Stable-A"}]}
+      ],
+      "Expected": {"RestoreTarget":"original","RestoreA":["WaitNotPresent","Original:original"],"RestoreB":["WaitNotPresent","Original:original"],"Observations":["State 4 was excluded by production enum mask; original ID became active after app start."]}
+    },
+    {
+      "Name": "resume-restarts-grace", "Source": "Simulated", "Phase": "Resume", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"original","StableId":"Stable-A","Flow":0},
+      "Events": [
+        {"MonoMs":1800,"UtcIso":"2026-01-01T00:00:01.800Z","Kind":"Power","Status":"Suspend"},
+        {"MonoMs":2000,"UtcIso":"2026-01-01T00:00:02.000Z","Kind":"Power","Status":"Resume"},
+        {"MonoMs":2600,"UtcIso":"2026-01-01T00:00:02.600Z","Kind":"DeviceState","Id":"original","State":1}
+      ],
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":1}]},
+        {"MonoMs":2100,"UtcIso":"2026-01-01T00:00:02.100Z","AudioComplete":[true,true],"Endpoints":[{"Id":"candidate","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":2400,"UtcIso":"2026-01-01T00:00:02.400Z","AudioComplete":[true,true],"Endpoints":[{"Id":"candidate","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":2700,"UtcIso":"2026-01-01T00:00:02.700Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":1,"StableId":"Stable-A"}]}
+      ],
+      "Expected": {"RestoreTarget":"original","RestoreA":["Original:original","WaitMissing","Original:original"],"RestoreB":["Original:original","WaitMissing","Original:original"]}
+    },
+    {
+      "Name": "new-endpoint-id-same-stable-capture", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedInput","Id":"old","StableId":"Stable-A","Flow":1},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Lookups":[{"Id":"old","Kind":"EndpointId","Result":"Missing"}],"Endpoints":[{"Id":"new","Flow":1,"State":1,"StableId":"Stable-A"},{"Id":"wrong-direction","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Lookups":[{"Id":"old","Kind":"EndpointId","Result":"Missing"}],"Endpoints":[{"Id":"new","Flow":1,"State":1,"StableId":"Stable-A"},{"Id":"wrong-direction","State":1,"StableId":"Stable-A"}]}
+      ],
+      "Expected": {"RestoreTarget":"new","RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","Stable:new"]}
+    },
+    {
+      "Name": "old-notpresent-stable-changed", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","StableId":"Stable-A","Container":"11111111-1111-4111-8111-111111111111","Feature":"USB/HeadphoneTerminal/1","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"old","State":4}]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Lookups":[{"Id":"old","Kind":"EndpointId","Result":"Found","State":4}],"Endpoints":[{"Id":"old","State":4},{"Id":"new","State":1,"StableId":"Stable-B","Container":"11111111-1111-4111-8111-111111111111","Feature":"USB/HeadphoneTerminal/1","FeatureVerified":true}]}
+      ],
+      "Expected": {"RestoreTarget":"new","RestoreReview":true,"RestoreA":["WaitNotPresent","KeepNotPresent"],"RestoreB":["WaitNotPresent","ContainerFeature:new"]}
+    },
+    {
+      "Name": "stable-id-absent-container-feature", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","Container":"11111111-1111-4111-8111-111111111111","Feature":"USB/HeadphoneTerminal/1","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new","State":1,"StableStatus":"Empty","Container":"11111111-1111-4111-8111-111111111111","Feature":"USB/HeadphoneTerminal/1","FeatureVerified":true}]}
+      ],
+      "Expected": {"RestoreTarget":"new","RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","ContainerFeature:new"]}
+    },
+    {
+      "Name": "stable-is-case-sensitive", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","StableId":"Stable-A"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"different","State":1,"StableId":"stable-a"}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","KeepMissing"]}
+    },
+    {
+      "Name": "same-name-other-container", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","NameTag":"same-name","Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"different-device","State":1,"NameTag":"same-name","Container":"22222222-2222-4222-8222-222222222222","Feature":"headphones","FeatureVerified":true}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","KeepMissing"]}
+    },
+    {
+      "Name": "name-only-legacy", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","NameTag":"same-name"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"other","State":1,"NameTag":"same-name"}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","KeepMissing"]}
+    },
+    {
+      "Name": "same-feature-includes-inactive-ambiguity", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new","State":1,"Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true},{"Id":"other","State":2,"Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","AmbiguousFeature"]}
+    },
+    {
+      "Name": "same-container-with-unreadable-sibling", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new","State":1,"Container":"11111111-1111-4111-8111-111111111111","Feature":"headphones","FeatureVerified":true},{"Id":"unverified","State":4,"Container":"11111111-1111-4111-8111-111111111111","Errors":["Store/80004005"]}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","FeatureNotUnique"]}
+    },
+    {
+      "Name": "duplicate-stable-id", "Source": "Simulated", "Phase": "ColdBoot", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","StableId":"same-stable"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new","State":1,"StableId":"same-stable"},{"Id":"other","State":8,"StableId":"same-stable"}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","AmbiguousStable"]}
+    },
+    {
+      "Name": "base-container-not-identity", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","Container":"00000000-0000-0000-ffff-ffffffffffff","Feature":"headphones","FeatureVerified":true},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new","State":1,"BaseContainer":true,"Container":"00000000-0000-0000-ffff-ffffffffffff","Feature":"headphones","FeatureVerified":true}]}
+      ],
+      "Expected": {"RestoreReview":true,"RestoreA":["WaitMissing","KeepMissing"],"RestoreB":["WaitMissing","KeepMissing"]}
+    },
+    {
+      "Name": "disabled-then-unplugged-then-active", "Source": "Simulated", "Phase": "Resume", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"original","StableId":"Stable-A"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":2}]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":2},{"Id":"other","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":1250,"UtcIso":"2026-01-01T00:00:01.250Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":8},{"Id":"other","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":1500,"UtcIso":"2026-01-01T00:00:01.500Z","AudioComplete":[true,true],"Endpoints":[{"Id":"original","State":1}]}
+      ],
+      "Expected": {"RestoreTarget":"original","RestoreA":["WaitDisabled","KeepDisabled","KeepUnplugged","Original:original"],"RestoreB":["WaitDisabled","KeepDisabled","KeepUnplugged","Original:original"]}
+    },
+    {
+      "Name": "incomplete-or-conflicting-recheck", "Source": "Simulated", "Phase": "Resume", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"old","StableId":"Stable-A"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[false,true],"Errors":["Enumerate/0/80004005"]},
+        {"MonoMs":1250,"UtcIso":"2026-01-01T00:00:01.250Z","AudioComplete":[true,true],"Lookups":[{"Id":"old","Kind":"EndpointId","Result":"Found","State":8}],"Endpoints":[{"Id":"new","State":1,"StableId":"Stable-A"}]},
+        {"MonoMs":1500,"UtcIso":"2026-01-01T00:00:01.500Z","AudioComplete":[true,true],"Lookups":[{"Id":"old","Kind":"EndpointId","Result":"Missing"}],"Endpoints":[{"Id":"new","State":1,"StableId":"Stable-A"}]}
+      ],
+      "Expected": {"RestoreA":["WaitMissing","EnumerationIncomplete","LookupConflict","WaitMissing"],"RestoreB":["WaitMissing","EnumerationIncomplete","LookupConflict","WaitMissing"],"Observations":["One successful absence read after conflicting evidence only."]}
+    },
+    {
+      "Name": "manual-virtual-seven-one-with-separate-trigger", "Source": "Simulated", "Phase": "AppReopen", "Manual": true,
+      "Saved": {"Slot":"ConnectedOutput","Id":"virtual-seven-one"},
+      "OtherTargets":[{"Slot":"ConnectedInput","Id":"physical-mic","Flow":1}],
+      "Trigger":{"Kind":"UsbAudio","DeviceId":"usb:11111111-1111-4111-8111-111111111111","Container":"11111111-1111-4111-8111-111111111111"},
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"virtual-seven-one","State":1,"Transport":"Virtual","DescriptionRole":"VirtualSurround"},{"Id":"physical-mic","Flow":1,"State":1,"Transport":"USB"},{"Id":"other-headphone","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"Endpoints":[{"Id":"virtual-seven-one","State":1,"Transport":"Virtual","DescriptionRole":"VirtualSurround"},{"Id":"physical-mic","Flow":1,"State":1},{"Id":"other-headphone","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]}
+      ],
+      "Expected": {"RestoreTarget":"virtual-seven-one","RestoreA":["Original:virtual-seven-one"],"RestoreB":["Original:virtual-seven-one"],"RequiredFacts":["ManualBypass"],"ForbiddenFacts":["HeadphoneSupported"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name": "speaker-to-unique-usb-reported-as-speakers", "Source": "Simulated", "Phase": "FirstUse",
+      "Events":[{"MonoMs":150,"UtcIso":"2026-01-01T00:00:00.150Z","Kind":"UsbInserted","Id":"usb-node"},{"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","Kind":"DeviceState","Id":"wired-usb","State":1}],
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"speaker","State":1,"Transport":"HDAudio","FormFactor":1,"DescriptionRole":"SpeakerTerminal"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"Endpoints":[{"Id":"speaker","State":1,"FormFactor":1},{"Id":"wired-usb","State":1,"Transport":"USB","UsbAnchor":"usb-node","FormFactor":1,"HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"Endpoints":[{"Id":"speaker","State":1,"FormFactor":1},{"Id":"wired-usb","State":1,"Transport":"USB","UsbAnchor":"usb-node","FormFactor":1,"HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":950,"UtcIso":"2026-01-01T00:00:00.950Z","AudioComplete":[true,true],"Endpoints":[{"Id":"speaker","State":1,"FormFactor":1},{"Id":"wired-usb","State":1,"Transport":"USB","UsbAnchor":"usb-node","FormFactor":1,"HeadphoneEvidence":"VerifiedWired"}]}
+      ],
+      "Expected": {"SafeChoices":["wired-usb"],"RequiredFacts":["HeadphoneSupported","B/UsbInsertedThisRun"],"ForbiddenFacts":["A/UsbInsertedThisRun"],"ActionsA":["Auto/Headphone:wired-usb"],"ActionsB":["Auto/Headphone:wired-usb"],"Observations":["Known wired identity independently verified despite reported Speakers."]}
+    },
+    {
+      "Name": "bluetooth-already-connected-a2dp-hfp", "Source": "Simulated", "Phase": "FirstUse",
+      "Events":[{"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","Kind":"AepAdded","Id":"aep-a","Connected":true,"Status":"Started"}],
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"AepStatus":"Started","Aep":[{"Id":"aep-a","Connected":true,"Paired":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-call","State":1,"Transport":"Bluetooth","Profile":"HFP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Paired":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-call","State":1,"Transport":"Bluetooth","Profile":"HFP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Paired":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-call","State":1,"Transport":"Bluetooth","Profile":"HFP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]}
+      ],
+      "Expected": {"SafeChoices":["bluetooth-media"],"RequiredFacts":["BluetoothAudioConnected","A2dpAvailable","HfpNotIndependent","AepEnumerationPending"],"ForbiddenFacts":["BluetoothConnectedThisRun"],"ActionsA":["Auto/Headphone:bluetooth-media"],"ActionsB":["Auto/Headphone:bluetooth-media"]}
+    },
+    {
+      "Name":"headphones-already-default-all-render-roles","Source":"Simulated","Phase":"FirstUse",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Defaults":[{"Role":0,"Id":"wired-usb"},{"Role":1,"Id":"wired-usb"},{"Role":2,"Id":"wired-usb"}],"Endpoints":[{"Id":"wired-usb","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"Defaults":[{"Role":0,"Id":"wired-usb"},{"Role":1,"Id":"wired-usb"},{"Role":2,"Id":"wired-usb"}],"Endpoints":[{"Id":"wired-usb","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]}
+      ],
+      "Expected":{"RequiredFacts":["AlreadyDefault"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name": "paired-only-and-connected-keyboard", "Source": "Simulated", "Phase": "FirstUse",
+      "Frames": [
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":false,"Paired":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"},{"Id":"keyboard","Connected":true,"Paired":true,"Container":"22222222-2222-4222-8222-222222222222","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true]}
+      ],
+      "Expected": {"RequiredFacts":["PairedWithoutConfirmedConnection","AepConnectedWithoutAudio"],"ForbiddenFacts":["HeadphoneSupported"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name": "bluetooth-call-and-unclassified-classic", "Source": "Simulated", "Phase": "FirstUse",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-call","State":1,"Transport":"Bluetooth","Profile":"HFP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-unknown","State":1,"Transport":"Bluetooth","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true]}
+      ],
+      "Expected":{"RequiredFacts":["BluetoothAudioConnected","HfpNotIndependent","ClassicMediaUnknown"],"ForbiddenFacts":["HeadphoneSupported"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name": "bluetooth-actual-connection-breaks-same-type-tie", "Source": "Simulated", "Phase": "FirstUse",
+      "Events":[{"MonoMs":250,"UtcIso":"2026-01-01T00:00:00.250Z","Kind":"AepUpdated","Id":"aep-b","Connected":true,"Status":"ConnectedTransition","Container":"22222222-2222-4222-8222-222222222222","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-b","Connected":false,"Paired":true,"Container":"22222222-2222-4222-8222-222222222222","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}]},
+        {"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"},{"Id":"aep-b","Connected":true,"Container":"22222222-2222-4222-8222-222222222222","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-existing","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-fresh","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"22222222-2222-4222-8222-222222222222","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"},{"Id":"aep-b","Connected":true,"Container":"22222222-2222-4222-8222-222222222222","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-existing","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"bluetooth-fresh","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"22222222-2222-4222-8222-222222222222","HeadphoneEvidence":"KsTerminal"}]}
+      ],
+      "Expected":{"SafeChoices":["bluetooth-fresh"],"RequiredFacts":["B/BluetoothConnectedThisRun"],"ForbiddenFacts":["A/BluetoothConnectedThisRun"],"ActionsA":["Confirm/Ambiguous"],"ActionsB":["Auto/Headphone:bluetooth-fresh"]}
+    },
+    {
+      "Name":"second-headphone","Source":"Simulated","Phase":"SecondHeadphone","Initial":"wired-first",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-first","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-first","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"wired-second","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-first","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"wired-second","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":1000,"UtcIso":"2026-01-01T00:00:01.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-first","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"wired-second","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]}
+      ],
+      "Expected":{"AlternativeChoices":["wired-second"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name":"hid-receiver-present-headphones-off","Source":"Simulated","Phase":"FirstUse",
+      "Trigger":{"Kind":"Hid","DeviceId":"hid-one","Container":"11111111-1111-4111-8111-111111111111","Power":"Disconnected"},
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"receiver","State":1,"Transport":"USB","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"Endpoints":[{"Id":"receiver","State":1,"Transport":"USB","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"}]}
+      ],
+      "Expected":{"RequiredFacts":["UsbEndpointActive","HeadsetPowerOff"],"ForbiddenFacts":["HeadphoneSupported"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name":"hid-receiver-present-headphones-on","Source":"Simulated","Phase":"FirstUse",
+      "Trigger":{"Kind":"Hid","DeviceId":"hid-one","Container":"11111111-1111-4111-8111-111111111111","Power":"Connected"},
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"receiver","State":1,"Transport":"USB","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal","FormFactor":1}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"Endpoints":[{"Id":"receiver","State":1,"Transport":"USB","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal","FormFactor":1}]}
+      ],
+      "Expected":{"SafeChoices":["receiver"],"RequiredFacts":["UsbEndpointActive","HeadphoneSupported"],"ActionsA":["Auto/Headphone:receiver"],"ActionsB":["Auto/Headphone:receiver"]}
+    },
+    {
+      "Name":"generic-usb-receiver-present-and-new","Source":"Simulated","Phase":"FirstUse",
+      "Events":[{"MonoMs":250,"UtcIso":"2026-01-01T00:00:00.250Z","Kind":"UsbInserted","Id":"new-usb-node"}],
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"existing-receiver","State":1,"Transport":"USB","UsbAnchor":"old-usb-node","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","AudioComplete":[true,true],"Endpoints":[{"Id":"existing-receiver","State":1,"Transport":"USB","UsbAnchor":"old-usb-node","HeadphoneEvidence":"KsTerminal"},{"Id":"new-receiver","State":1,"Transport":"USB","UsbAnchor":"new-usb-node","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"Endpoints":[{"Id":"new-receiver","State":1,"Transport":"USB","UsbAnchor":"new-usb-node","HeadphoneEvidence":"KsTerminal"}]}
+      ],
+      "Expected":{"RequiredFacts":["UsbHeadsetPowerUnknown","B/UsbInsertedThisRun"],"ForbiddenFacts":["HeadphoneSupported","A/UsbInsertedThisRun"],"ActionsA":[],"ActionsB":[]}
+    },
+    {
+      "Name":"shared-analog-jack-unknown","Source":"Simulated","Phase":"FirstUse",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"shared-speaker","State":1,"Transport":"Analog","FormFactor":1,"DescriptionRole":"SpeakerTerminal"}]},
+        {"MonoMs":500,"UtcIso":"2026-01-01T00:00:00.500Z","AudioComplete":[true,true],"Endpoints":[{"Id":"shared-speaker","State":1,"Transport":"Analog","FormFactor":1,"DescriptionRole":"SpeakerTerminal"}]}
+      ],
+      "Expected":{"RequiredFacts":["SharedJackUnknown"],"ActionsA":[],"ActionsB":[],"Observations":["Fixture ground truth includes a plug insertion with no observable endpoint change."]}
+    },
+    {
+      "Name":"dedicated-jack-unplugged-to-active","Source":"Simulated","Phase":"FirstUse",
+      "Events":[{"MonoMs":275,"UtcIso":"2026-01-01T00:00:00.275Z","Kind":"DeviceState","Id":"analog-headphone","State":1}],
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"analog-headphone","State":8,"Transport":"Analog","DedicatedJackEvidence":"AnalogHeadphoneSubtype","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","AudioComplete":[true,true],"Endpoints":[{"Id":"analog-headphone","State":1,"Transport":"Analog","DedicatedJackEvidence":"AnalogHeadphoneSubtype","HeadphoneEvidence":"KsTerminal"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"Endpoints":[{"Id":"analog-headphone","State":1,"Transport":"Analog","DedicatedJackEvidence":"AnalogHeadphoneSubtype","HeadphoneEvidence":"KsTerminal"}]}
+      ],
+      "Expected":{"SafeChoices":["analog-headphone"],"RequiredFacts":["A/DedicatedJackActive","B/JackUnpluggedToActive"],"ForbiddenFacts":["A/JackUnpluggedToActive"],"ActionsA":[],"ActionsB":["Auto/Headphone:analog-headphone"]}
+    },
+    {
+      "Name":"bluetooth-and-wired","Source":"Simulated","Phase":"FirstUse",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"wired-usb","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]},
+        {"MonoMs":350,"UtcIso":"2026-01-01T00:00:00.350Z","AudioComplete":[true,true],"AepStatus":"EnumerationCompleted","Aep":[{"Id":"aep-a","Connected":true,"Container":"11111111-1111-4111-8111-111111111111","Protocol":"e0cbf06c-cd8b-4647-bb8a-263b43f0f974"}],"Endpoints":[{"Id":"bluetooth-media","State":1,"Transport":"Bluetooth","Profile":"A2DP","Container":"11111111-1111-4111-8111-111111111111","HeadphoneEvidence":"KsTerminal"},{"Id":"wired-usb","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"}]}
+      ],
+      "Expected":{"AlternativeChoices":["bluetooth-media","wired-usb"],"ActionsA":["Confirm/Ambiguous"],"ActionsB":["Confirm/Ambiguous"]}
+    },
+    {
+      "Name":"confirmed-disconnect","Source":"Simulated","Phase":"Disconnect","Initial":"wired-usb",
+      "Frames":[
+        {"MonoMs":0,"UtcIso":"2026-01-01T00:00:00.000Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-usb","State":1,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"speaker","State":1,"Transport":"HDAudio","DescriptionRole":"SpeakerTerminal"}]},
+        {"MonoMs":300,"UtcIso":"2026-01-01T00:00:00.300Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-usb","State":8,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"speaker","State":1,"Transport":"HDAudio","DescriptionRole":"SpeakerTerminal"}]},
+        {"MonoMs":650,"UtcIso":"2026-01-01T00:00:00.650Z","AudioComplete":[true,true],"Endpoints":[{"Id":"wired-usb","State":8,"Transport":"USB","HeadphoneEvidence":"VerifiedWired"},{"Id":"speaker","State":1,"Transport":"HDAudio","DescriptionRole":"SpeakerTerminal"}]}
+      ],
+      "Expected":{"AlternativeChoices":["speaker"],"ActionsA":[],"ActionsB":[]}
+    }
+  ]
+}

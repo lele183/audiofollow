@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AudioFollow
@@ -103,24 +104,54 @@ namespace AudioFollow
         }
     }
 
+    sealed class ScrollSafeComboBox : ComboBox
+    {
+        const int WmMouseWheel = 0x020A;
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmMouseWheel && !DroppedDown)
+            {
+                Control target = ScrollTarget();
+                if (target != null && target.IsHandleCreated) SendMessage(target.Handle, m.Msg, m.WParam, m.LParam);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+        Control ScrollTarget()
+        {
+            for (Control current = Parent; current != null; current = current.Parent)
+            {
+                var scrollable = current as ScrollableControl;
+                if (scrollable != null && scrollable.AutoScroll) return scrollable;
+            }
+            return Parent;
+        }
+    }
+
     sealed class SettingsForm : Form
     {
         readonly Func<SwitchStatus> read;
         readonly Action<Settings> save;
         readonly RouteCard output, input;
-        readonly Label connection, hint, error, saved, inspection, methodHint;
+        readonly Label connection, hint, error, saved, inspection, methodHint, triggerLabel, recommendation;
+        readonly Label connectedTitle, disconnectedTitle;
         readonly ComboBox method, trigger, headset, monitor, reference, headsetMic, fallbackMic;
         readonly ModeButton automatic, useHeadset, useMonitor, pause;
-        readonly Button devicesToggle, check;
-        readonly TableLayoutPanel devices, referenceRow;
-        readonly CheckBox startup, microphoneFollow;
+        readonly Button devicesToggle, check, refresh;
+        readonly TableLayoutPanel modes, routes, devices, referenceRow;
+        readonly CheckBox startup, microphoneFollow, switchToNewHeadset;
         readonly bool preview;
         readonly Func<TriggerKind, TriggerCandidate[]> previewCatalog;
         Settings initial;
+        EndpointTarget headsetChoice, speakerChoice;
+        bool headsetEdited, speakerEdited;
         bool populated, changing, expanded, listed;
         int catalogGeneration, checkGeneration;
         System.Threading.CancellationTokenSource catalogCancel, checkCancel;
-        string endpointFingerprint;
+        string deviceFingerprint;
+        const string AutomaticInstructions = "连上或插上耳机，声随会帮你选好。保存后，耳机一连上就会自动切过去。";
         public bool AllowClose;
 
         public SettingsForm(SwitchEngine engine, Settings settings, HotkeyWindow hotkeys, Action<Settings> save)
@@ -147,14 +178,14 @@ namespace AudioFollow
             connection.Anchor = AnchorStyles.Right; connection.Margin = new Padding(4, 16, 2, 0); header.Controls.Add(connection);
             root.Controls.Add(header);
             root.Controls.Add(Label("声随，让声音和麦克风跟随你选择的设备。", 10, UiTheme.Muted));
-            var modes = new TableLayoutPanel { ColumnCount = 4, AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 16, 0, 5) };
+            modes = new TableLayoutPanel { ColumnCount = 4, AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 16, 0, 5) };
             for (int i = 0; i < 4; i++) modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
             automatic = AddMode(modes, "自动跟随", delegate { setMode(SwitchMode.Automatic); });
             useHeadset = AddMode(modes, "连接时设备", delegate { setMode(SwitchMode.Headset); });
             useMonitor = AddMode(modes, "断开时设备", delegate { setMode(SwitchMode.Monitor); });
             pause = AddMode(modes, "暂停切换", delegate { setMode(SwitchMode.Paused); }); root.Controls.Add(modes);
             hint = Label("", 9, UiTheme.Muted); root.Controls.Add(hint);
-            var routes = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, Height = 174, Margin = new Padding(0, 14, 0, 12) };
+            routes = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, Height = 174, Margin = new Padding(0, 14, 0, 12) };
             routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             output = new RouteCard(false) { Margin = new Padding(0, 0, 7, 0) };
             input = new RouteCard(true) { Margin = new Padding(7, 0, 0, 0) };
@@ -168,16 +199,20 @@ namespace AudioFollow
             devices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             devices.Controls.Add(Label("跟随哪个设备", 11, UiTheme.Ink, FontStyle.Bold));
             devices.Controls.Add(Label("连接方式", 9, UiTheme.Muted)); method = Combo(devices, "连接方式");
-            method.Items.AddRange(new object[] { "专用 2.4G 无线检测", "USB 音频设备可用性", "蓝牙实际连接" });
-            devices.Controls.Add(Label("触发设备", 9, UiTheme.Muted)); trigger = Combo(devices, "触发设备");
+            method.Items.AddRange(new object[] { "专用 2.4G 无线检测", "USB 音频设备可用性", "蓝牙实际连接", "自动识别耳机" });
+            method.Enabled = false;
+            triggerLabel = Label("触发设备", 9, UiTheme.Muted); devices.Controls.Add(triggerLabel); trigger = Combo(devices, "触发设备");
             methodHint = Label("", 9, UiTheme.Muted); devices.Controls.Add(methodHint);
             inspection = Label("选择设备后可检查连接状态；保存前继续执行原配置。", 9, UiTheme.Muted); devices.Controls.Add(inspection);
+            recommendation = Label("", 9, UiTheme.Green); recommendation.Visible = false; devices.Controls.Add(recommendation);
             var groups = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
             groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            var connected = Group(groups, "设备连接时", new Padding(0, 0, 12, 0));
+            connectedTitle = Label("设备连接时", 10, UiTheme.Ink, FontStyle.Bold);
+            var connected = Group(groups, connectedTitle, new Padding(0, 0, 12, 0));
             connected.Controls.Add(Label("声音输出", 9, UiTheme.Muted)); headset = Combo(connected, "连接时声音输出");
             connected.Controls.Add(Label("麦克风", 9, UiTheme.Muted)); headsetMic = Combo(connected, "连接时麦克风");
-            var disconnected = Group(groups, "设备断开时", new Padding(12, 0, 0, 0));
+            disconnectedTitle = Label("设备断开时", 10, UiTheme.Ink, FontStyle.Bold);
+            var disconnected = Group(groups, disconnectedTitle, new Padding(12, 0, 0, 0));
             disconnected.Controls.Add(Label("声音输出", 9, UiTheme.Muted)); monitor = Combo(disconnected, "断开时声音输出");
             disconnected.Controls.Add(Label("麦克风", 9, UiTheme.Muted)); fallbackMic = Combo(disconnected, "断开时麦克风"); devices.Controls.Add(groups);
             referenceRow = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0) };
@@ -186,16 +221,33 @@ namespace AudioFollow
             microphoneFollow = new CheckBox { Text = "麦克风也自动跟随", Checked = initial.SwitchMicrophone,
                 AutoSize = true, ForeColor = UiTheme.Ink, Margin = new Padding(0, 6, 0, 7), AccessibleName = "麦克风也自动跟随" };
             devices.Controls.Add(microphoneFollow);
+            switchToNewHeadset = new CheckBox { Text = "连上另一副耳机时，自动换过去", AccessibleName = "连上另一副耳机时，自动换过去",
+                Checked = initial.SwitchToNewHeadset, Visible = false, AutoSize = true, ForeColor = UiTheme.Ink, Margin = new Padding(0, 0, 0, 7) };
+            devices.Controls.Add(switchToNewHeadset);
             var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 12, 0, 0), WrapContents = true };
             check = ActionButton(actions, "检查选中设备", InspectSelection);
-            ActionButton(actions, "刷新设备列表", LoadCandidates);
+            refresh = ActionButton(actions, "刷新设备列表", LoadCandidates);
             ActionButton(actions, "保存并应用", SaveSelection);
             saved = Label("", 9, UiTheme.Green); actions.Controls.Add(saved); devices.Controls.Add(actions); root.Controls.Add(devices);
-            method.SelectedIndexChanged += delegate { if (!changing) { CancelCheck(); UpdateMethodHint(); LoadCandidates(); Dirty(); } };
+            method.SelectedIndexChanged += delegate {
+                if (changing) return;
+                UpdateMethodHint();
+                if (AutomaticDevices) { catalogGeneration++; Cancel(ref catalogCancel); CancelCheck(); listed = false; }
+                else LoadCandidates();
+                RefreshStatus();
+                Dirty();
+            };
             trigger.SelectedIndexChanged += delegate { if (!changing) { CancelCheck(); Recommend(); Dirty(); } };
+            headset.SelectionChangeCommitted += delegate { RememberOutput(headset); };
+            monitor.SelectionChangeCommitted += delegate { RememberOutput(monitor); };
+            foreach (var selector in new[] { headset, monitor })
+                selector.SelectedIndexChanged += delegate(object sender, EventArgs args) { RememberOutput((ComboBox)sender); };
             foreach (var selector in new[] { headset, monitor, reference, headsetMic, fallbackMic })
+                selector.DropDownClosed += delegate { if (!changing) RefreshStatus(); };
+            foreach (var selector in new[] { reference, headsetMic, fallbackMic })
                 selector.SelectedIndexChanged += delegate { if (!changing) Dirty(); };
-            microphoneFollow.CheckedChanged += delegate { if (!changing) Dirty(); };
+            microphoneFollow.CheckedChanged += delegate { if (!changing) { UpdateMicrophoneSelectors(); Dirty(); } };
+            switchToNewHeadset.CheckedChanged += delegate { if (!changing) Dirty(); };
             startup = new CheckBox { Text = "登录 Windows 后在后台启动", AutoSize = true, ForeColor = UiTheme.Ink,
                 Margin = new Padding(0, 14, 0, 10), Checked = previewStartup ?? Startup.Enabled };
             startup.CheckedChanged += delegate {
@@ -227,16 +279,16 @@ namespace AudioFollow
             devicesToggle.AccessibleDescription = value ? "设备设置已展开" : "设备设置已收起";
             if (value && !listed) LoadCandidates();
         }
-        static TableLayoutPanel Group(TableLayoutPanel parent, string title, Padding margin)
+        static TableLayoutPanel Group(TableLayoutPanel parent, Label title, Padding margin)
         {
             var group = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true, Margin = margin };
-            group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); group.Controls.Add(Label(title, 10, UiTheme.Ink, FontStyle.Bold)); parent.Controls.Add(group); return group;
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); group.Controls.Add(title); parent.Controls.Add(group); return group;
         }
         static Label Label(string text, float size, Color color, FontStyle style = FontStyle.Regular)
         { return new Label { Text = text, AutoSize = true, Dock = DockStyle.Top, ForeColor = color, Font = new Font("Microsoft YaHei UI", size, style), Margin = new Padding(0, 4, 0, 5), UseMnemonic = false }; }
         static ComboBox Combo(TableLayoutPanel parent, string name)
         {
-            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, DropDownWidth = 680, Margin = new Padding(0, 0, 0, 8), AccessibleName = name };
+            var combo = new ScrollSafeComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, DropDownWidth = 680, Margin = new Padding(0, 0, 0, 8), AccessibleName = name };
             parent.Controls.Add(combo); return combo;
         }
         static ModeButton AddMode(TableLayoutPanel parent, string text, Action action)
@@ -254,48 +306,98 @@ namespace AudioFollow
         {
             public EndpointTarget Target;
             public string Text;
+            public bool Suggested;
             public override string ToString() { return Text; }
         }
-        static void Fill(ComboBox combo, Endpoint[] values, EndpointTarget selected, bool allowKeep = true)
+        static void Fill(ComboBox combo, AudioSnapshot snapshot, EndpointTarget selected, int flow,
+            string keepText = "保持当前", Endpoint suggested = null)
         {
+            Endpoint original = snapshot.AllEndpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, selected.EndpointId));
+            Endpoint match = suggested ?? selected.Resolve(snapshot, flow, true) ?? original;
+            Endpoint[] choices = snapshot.AllEndpoints.Where(e => e.Flow == flow && (e.State != 4 || e == original)).ToArray();
             combo.BeginUpdate();
             try
             {
                 combo.Items.Clear();
-                if (allowKeep) combo.Items.Add(new Choice { Target = EndpointTarget.Keep(), Text = "保持当前" });
+                if (keepText != null) combo.Items.Add(new Choice { Target = EndpointTarget.Keep(), Text = keepText });
+                int selectedIndex = keepText != null && selected.KeepCurrent && suggested == null ? 0 : -1;
                 int ordinal = 0;
-                foreach (Endpoint endpoint in values.OrderBy(e => !e.Active).ThenBy(e => e.Name).ThenBy(e => e.Id))
-                    combo.Items.Add(new Choice { Target = EndpointTarget.For(endpoint), Text = endpoint.ToString() +
-                        (values.Count(e => e.Name == endpoint.Name) > 1 ? " · 同名设备 " + (++ordinal) : "") });
-                combo.SelectedIndex = allowKeep && selected.KeepCurrent ? 0 : -1;
-                for (int i = allowKeep ? 1 : 0; i < combo.Items.Count; i++)
-                    if (DeviceIdentity.Same(((Choice)combo.Items[i]).Target.EndpointId, selected.EndpointId)) combo.SelectedIndex = i;
-                if (combo.SelectedIndex < 0)
+                foreach (Endpoint endpoint in choices.OrderBy(e => !e.Active).ThenBy(e => e.Name).ThenBy(e => e.Id))
                 {
-                    combo.Items.Add(new Choice { Target = selected, Text = string.IsNullOrEmpty(selected.EndpointId) ?
-                        "请选择设备或保持当前" : "已保存设备不可用：" + (selected.DisplayName ?? "请重新选择") });
-                    combo.SelectedIndex = combo.Items.Count - 1;
+                    bool matches = endpoint == match;
+                    int index = combo.Items.Add(new Choice {
+                        Target = matches && suggested == null ? selected : EndpointTarget.For(endpoint),
+                        Suggested = matches && suggested != null,
+                        Text = EndpointText(endpoint) +
+                            (choices.Count(e => e.Name == endpoint.Name) > 1 ? " · 同名设备 " + (++ordinal) : "")
+                    });
+                    if (matches) selectedIndex = index;
                 }
+                if (selectedIndex < 0)
+                {
+                    selectedIndex = combo.Items.Add(new Choice { Target = selected, Text = string.IsNullOrEmpty(selected.EndpointId) ?
+                        (keepText == null ? "请选择设备" : "请选择设备或保持当前") :
+                        "未找到：" + (string.IsNullOrEmpty(selected.DisplayName) ? "已选设备，请重新选择" : selected.DisplayName) });
+                }
+                combo.SelectedIndex = selectedIndex;
             }
             finally { combo.EndUpdate(); }
         }
+        static string EndpointText(Endpoint endpoint)
+        {
+            switch (endpoint.State)
+            {
+                case 1: return endpoint.Name;
+                case 2: return endpoint.Name + "（已停用）";
+                case 4: return endpoint.Name + "（未找到）";
+                case 8: return endpoint.Name + "（未连接）";
+                default: return endpoint.Name + "（不可用）";
+            }
+        }
         static EndpointTarget Target(ComboBox combo)
         { return combo.SelectedItem == null ? new EndpointTarget() : ((Choice)combo.SelectedItem).Target; }
+        static void SetSavedTarget(ComboBox selector, EndpointTarget target)
+        {
+            var choice = selector.SelectedItem as Choice;
+            if (choice == null) return;
+            choice.Target = target;
+            choice.Suggested = false;
+        }
+        void RememberOutput(ComboBox selector)
+        {
+            if (changing || selector.SelectedItem == null) return;
+            if (selector == headset) { headsetChoice = Target(headset); headsetEdited = true; }
+            else { speakerChoice = Target(monitor); speakerEdited = true; }
+            Dirty();
+        }
+        bool AutomaticDevices { get { return method.SelectedIndex == (int)TriggerKind.Automatic; } }
         TriggerSettings SelectedTrigger { get { var item = trigger.SelectedItem as TriggerCandidate; return item == null ? null : item.Settings; } }
         void UpdateMethodHint()
         {
-            referenceRow.Visible = method.SelectedIndex == 0;
-            methodHint.Text = method.SelectedIndex == 0 ? "读取已适配接收器的无线状态，可区分耳机关机和接收器在场。" : method.SelectedIndex == 1 ?
+            bool automaticDevices = AutomaticDevices;
+            triggerLabel.Visible = trigger.Visible = inspection.Visible = check.Visible = refresh.Visible = !automaticDevices;
+            recommendation.Visible = switchToNewHeadset.Visible = automaticDevices;
+            connectedTitle.Text = automaticDevices ? "耳机连上时" : "设备连接时";
+            disconnectedTitle.Text = automaticDevices ? "耳机断开时" : "设备断开时";
+            referenceRow.Visible = method.SelectedIndex == (int)TriggerKind.Hid;
+            methodHint.Text = automaticDevices ? AutomaticInstructions :
+                method.SelectedIndex == 0 ? "读取已适配接收器的无线状态，可区分耳机关机和接收器在场。" : method.SelectedIndex == 1 ?
                 "判断音频端点是否可用；不能判断常插接收器的无线耳机是否开机。" : "已配对仅用于列出设备；跟随所选蓝牙传输的实际连接。";
+            UpdateMicrophoneSelectors();
+        }
+        void UpdateMicrophoneSelectors()
+        {
+            headsetMic.Enabled = fallbackMic.Enabled = !AutomaticDevices || microphoneFollow.Checked;
         }
         AudioSnapshot Snapshot(bool capture)
+        { return Snapshot(read(), capture); }
+        static AudioSnapshot Snapshot(SwitchStatus state, bool capture)
         {
-            SwitchStatus state = read();
             return new AudioSnapshot { Endpoints = ((capture ? state.CaptureEndpoints : state.Endpoints) ?? new Endpoint[0]).ToList() };
         }
         async void LoadCandidates()
         {
-            if (!populated || method.SelectedIndex < 0) return;
+            if (!populated || method.SelectedIndex < 0 || AutomaticDevices) return;
             listed = true; Cancel(ref catalogCancel); CancelCheck(); int request = ++catalogGeneration;
             catalogCancel = new System.Threading.CancellationTokenSource(); var token = catalogCancel.Token;
             TriggerKind kind = (TriggerKind)method.SelectedIndex;
@@ -306,7 +408,7 @@ namespace AudioFollow
             try
             {
                 AudioSnapshot playback = Snapshot(false), capture = Snapshot(true);
-                TriggerCandidate[] items = previewCatalog != null ? previewCatalog(kind) :
+                TriggerCandidate[] items = preview ? (previewCatalog == null ? new TriggerCandidate[0] : previewCatalog(kind)) :
                     await System.Threading.Tasks.Task.Run(delegate { return TriggerInspection.List(kind, playback, capture, token); });
                 if (IsDisposed || request != catalogGeneration || token.IsCancellationRequested) return;
                 changing = true;
@@ -332,17 +434,21 @@ namespace AudioFollow
         void Recommend()
         {
             TriggerSettings selected = SelectedTrigger;
-            if (selected == null) return;
-            SwitchStatus state = read(); changing = true;
-            Endpoint recommendedOutput = TriggerCatalog.Recommend(selected, state.Endpoints ?? new Endpoint[0], 0);
-            Endpoint recommendedInput = TriggerCatalog.Recommend(selected, state.CaptureEndpoints ?? new Endpoint[0], 1);
-            Fill(headset, state.Endpoints ?? new Endpoint[0], recommendedOutput == null ? new EndpointTarget() : EndpointTarget.For(recommendedOutput));
-            Fill(headsetMic, state.CaptureEndpoints ?? new Endpoint[0], recommendedInput == null ? new EndpointTarget() : EndpointTarget.For(recommendedInput));
+            if (AutomaticDevices || selected == null) return;
+            AudioSnapshot playback = Snapshot(false), capture = Snapshot(true);
+            Endpoint recommendedOutput = TriggerCatalog.Recommend(selected, playback.Endpoints, 0);
+            Endpoint recommendedInput = TriggerCatalog.Recommend(selected, capture.Endpoints, 1);
+            headsetChoice = recommendedOutput == null ? new EndpointTarget() : EndpointTarget.For(recommendedOutput);
+            headsetEdited = true;
+            changing = true;
+            Fill(headset, playback, headsetChoice, 0);
+            Fill(headsetMic, capture, recommendedInput == null ? new EndpointTarget() : EndpointTarget.For(recommendedInput), 1);
             changing = false;
             inspection.Text = "已推荐唯一关联的设备；未能唯一确认的项目请手动选择。备用设备保持原选择。";
         }
         async void InspectSelection()
         {
+            if (AutomaticDevices) return;
             TriggerSettings selected = SelectedTrigger;
             if (selected == null) { inspection.Text = "请先选择触发设备。"; return; }
             CancelCheck(); int request = ++checkGeneration;
@@ -372,12 +478,36 @@ namespace AudioFollow
         void SaveSelection()
         {
             if (!populated) return;
-            var value = initial.Copy(); value.Trigger = SelectedTrigger;
+            SwitchStatus state = read();
+            if (AutomaticDevices) RefreshStatus(state);
+            var value = initial.Copy();
+            value.Trigger = AutomaticDevices ? new TriggerSettings { Kind = TriggerKind.Automatic, DisplayName = "自动识别耳机" } : SelectedTrigger;
             if (value.Trigger == null || (int)value.Trigger.Kind != method.SelectedIndex)
             { saved.Text = "未保存：请等待设备列表并选择触发设备。"; return; }
-            value.Connected = new RouteTargets { Output = Target(headset), Microphone = Target(headsetMic) };
-            value.Disconnected = new RouteTargets { Output = Target(monitor), Microphone = Target(fallbackMic) };
-            value.ReferenceEndpointId = Target(reference).EndpointId;
+            EndpointTarget connectedOutput = OutputTarget(headset, state.Endpoints, headsetChoice, headsetEdited, state.SuggestedHeadset);
+            EndpointTarget disconnectedOutput = OutputTarget(monitor, state.Endpoints, speakerChoice, speakerEdited, state.SuggestedSpeaker);
+            if (AutomaticDevices && (connectedOutput.KeepCurrent || string.IsNullOrEmpty(connectedOutput.EndpointId)))
+            {
+                saved.Text = "请先连上耳机，或在「耳机连上时」选择一个声音输出。";
+                saved.ForeColor = Color.FromArgb(166, 53, 37);
+                return;
+            }
+            value.Connected = new RouteTargets {
+                Output = WithStableId(connectedOutput, state.Endpoints, 0),
+                Microphone = WithStableId(Target(headsetMic), state.CaptureEndpoints, 1)
+            };
+            value.Disconnected = new RouteTargets {
+                Output = WithStableId(disconnectedOutput, state.Endpoints, 0),
+                Microphone = WithStableId(Target(fallbackMic), state.CaptureEndpoints, 1)
+            };
+            if (value.Trigger.Kind == TriggerKind.Hid)
+            {
+                EndpointTarget selectedReference = WithStableId(Target(reference), state.Endpoints, 0);
+                value.ReferenceEndpointId = selectedReference.EndpointId;
+                value.ReferenceTarget = value.ReferenceTarget != null || !string.IsNullOrEmpty(selectedReference.EndpointId) ? selectedReference : null;
+            }
+            if (AutomaticDevices) value.SwitchToNewHeadset = switchToNewHeadset.Checked;
+            value.AutomaticSetupPending = false;
             value.SwitchMicrophone = microphoneFollow.Checked;
             // Keep these fields for old control scripts and a documented downgrade path.
             value.HeadsetEndpointId = value.Connected.Output.EndpointId; value.MonitorEndpointId = value.Disconnected.Output.EndpointId;
@@ -385,42 +515,135 @@ namespace AudioFollow
             try
             {
                 value.Validate(true); if (!preview) value.Save(); initial = value.Copy(); save(value);
+                headsetChoice = initial.Connected.Output; speakerChoice = initial.Disconnected.Output;
+                SetSavedTarget(headset, headsetChoice); SetSavedTarget(monitor, speakerChoice);
+                SetSavedTarget(headsetMic, initial.Connected.Microphone); SetSavedTarget(fallbackMic, initial.Disconnected.Microphone);
+                if (value.Trigger.Kind == TriggerKind.Hid && initial.ReferenceTarget != null) SetSavedTarget(reference, initial.ReferenceTarget);
+                UpdateSetupVisibility();
                 saved.Text = "已保存并应用"; saved.ForeColor = UiTheme.Green;
             }
             catch (Exception ex) { saved.Text = "未保存：" + ex.Message; saved.ForeColor = Color.FromArgb(166, 53, 37); }
         }
-        public void RefreshStatus()
+        EndpointTarget OutputTarget(ComboBox selector, Endpoint[] endpoints, EndpointTarget target, bool edited, Endpoint suggestion)
         {
-            SwitchStatus state = read(); connection.Text = state.Mode == "Automatic" && state.StableLink == "Unknown" ? "正在确认连接" : TrayApp.LinkText(state.Link);
-            connection.ForeColor = state.Link == "Connected" ? UiTheme.Green : UiTheme.Muted;
-            output.SetDevice(state.DefaultNames, state.DefaultIds, !state.OutputKeepCurrent, state.Error);
+            var choice = selector.SelectedItem as Choice;
+            if (choice == null) return target;
+            if (!choice.Suggested) return choice.Target;
+            Endpoint recommended = DraftSuggestion(target, edited, ActiveSuggestion(endpoints, suggestion));
+            return recommended != null && DeviceIdentity.Same(recommended.Id, choice.Target.EndpointId)
+                ? EndpointTarget.For(recommended) : target;
+        }
+        static EndpointTarget WithStableId(EndpointTarget target, Endpoint[] endpoints, int flow)
+        {
+            if (target.KeepCurrent || string.IsNullOrEmpty(target.EndpointId) || !string.IsNullOrEmpty(target.StableId) || endpoints == null)
+                return target;
+            Endpoint exact = endpoints.FirstOrDefault(e => e.Active && e.Flow == flow && DeviceIdentity.Same(e.Id, target.EndpointId));
+            if (exact == null || string.IsNullOrEmpty(exact.StableId)) return target;
+            return new EndpointTarget { EndpointId = target.EndpointId, DisplayName = target.DisplayName, StableId = exact.StableId };
+        }
+        Endpoint DraftSuggestion(EndpointTarget target, bool edited, Endpoint suggestion)
+        {
+            return AutomaticDevices && initial.AutomaticSetupPending && !edited && string.IsNullOrEmpty(target.EndpointId) ? suggestion : null;
+        }
+        public void RefreshStatus() { RefreshStatus(read()); }
+        void RefreshStatus(SwitchStatus state)
+        {
+            UpdateSetupVisibility();
+            bool autoConfigured = initial.Trigger != null && initial.Trigger.Kind == TriggerKind.Automatic;
+            bool waitingForDevice = state.WaitingForSavedDevice;
+            connection.Text = initial.AutomaticSetupPending ? "等待设置" : waitingForDevice ? "等待设备连上" :
+                autoConfigured ? AutomaticLinkText(state) :
+                state.Mode == "Automatic" && state.StableLink == "Unknown" ? "正在确认连接" : TrayApp.LinkText(state.Link);
+            connection.ForeColor = !initial.AutomaticSetupPending && !waitingForDevice &&
+                (autoConfigured ? state.StableLink : state.Link) == "Connected" ? UiTheme.Green : UiTheme.Muted;
+            string outputError = waitingForDevice ? null : state.Error;
+            output.SetDevice(state.DefaultNames, state.DefaultIds, !state.OutputKeepCurrent, outputError);
             input.SetDevice(state.CaptureDefaultNames, state.CaptureDefaultIds, state.SwitchMicrophone && !state.MicrophoneKeepCurrent, state.MicrophoneError);
             automatic.Selected = state.Mode == "Automatic"; useHeadset.Selected = state.Mode == "Headset";
             useMonitor.Selected = state.Mode == "Monitor"; pause.Selected = state.Mode == "Paused";
-            hint.Text = state.Mode == "Automatic" ? (state.Trigger == null ? "正在确认触发设备…" : "正在跟随：" + state.Trigger.DisplayName +
-                (state.StableLink == "Unknown" ? "；正在确认：" + (state.Evidence ?? "等待连接信息") : "")) : state.Mode == "Paused" ?
-                "已暂停切换，连接检测仍在继续。" : "已固定设备组。选择「自动跟随」恢复连接规则。";
-            error.Text = state.Error ?? state.MicrophoneError ?? (!state.HotkeyToggleRegistered || !state.HotkeyAutomaticRegistered ? "部分快捷键不可用，可使用窗口或托盘菜单。" : ""); error.Visible = error.Text.Length > 0;
-            if (state.Endpoints == null || state.CaptureEndpoints == null) return;
-            string fingerprint = string.Join("|", state.Endpoints.Concat(state.CaptureEndpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name));
-            if (fingerprint == endpointFingerprint || new[] { headset, monitor, reference, headsetMic, fallbackMic }.Any(c => c.DroppedDown)) return;
-            changing = true;
-            if (!populated)
+            if (initial.AutomaticSetupPending) hint.Text = "在「配置设备」里选好耳机和断开时使用的设备。";
+            else if (state.Mode == "Paused") hint.Text = "已暂停切换，连接检测仍在继续。";
+            else if (waitingForDevice) hint.Text = "正在等你选好的设备连上，声音暂时保持原样。";
+            else if (state.Mode != "Automatic") hint.Text = "已固定设备组。选择「自动跟随」恢复连接规则。";
+            else if (autoConfigured) hint.Text = state.StableLink == "Unknown" ? "正在确认耳机连接，声音暂时保持原样。" : "声音会跟随你选好的耳机。";
+            else if (AutomaticDevices) hint.Text = "保存后，声音会自动跟随你选好的耳机。";
+            else hint.Text = state.Trigger == null ? "正在确认触发设备…" : "正在跟随：" + state.Trigger.DisplayName +
+                (state.StableLink == "Unknown" ? "；正在确认：" + (state.Evidence ?? "等待连接信息") : "");
+            error.Text = outputError ?? state.MicrophoneError ?? (!state.HotkeyToggleRegistered || !state.HotkeyAutomaticRegistered ? "部分快捷键不可用，可使用窗口或托盘菜单。" : ""); error.Visible = error.Text.Length > 0;
+            bool automaticDevices = populated ? AutomaticDevices : autoConfigured;
+            Endpoint suggestedHeadset = automaticDevices ? ActiveSuggestion(state.Endpoints, state.SuggestedHeadset) : null;
+            Endpoint suggestedSpeaker = automaticDevices ? ActiveSuggestion(state.Endpoints, state.SuggestedSpeaker) : null;
+            if (automaticDevices) recommendation.Text = (suggestedHeadset != null ? "识别到耳机：" + suggestedHeadset.Name :
+                autoConfigured ? "还没识别到耳机。连上耳机，或从下面选一副。" : "从下面选一副耳机。") +
+                (suggestedSpeaker == null ? "" : "\n断开后可用：" + suggestedSpeaker.Name);
+            if ((!populated || !automaticDevices) && (state.Endpoints == null || state.CaptureEndpoints == null))
             {
-                initial = initial.Upgrade(Snapshot(false), Snapshot(true)); method.SelectedIndex = (int)initial.Trigger.Kind;
-                if (initial.Trigger.Kind == TriggerKind.Hid && string.IsNullOrEmpty(initial.Trigger.DeviceId) &&
-                    state.Trigger != null && state.Trigger.Kind == TriggerKind.Hid)
-                    initial.Trigger = Json.Decode<TriggerSettings>(Json.Encode(state.Trigger));
-                trigger.Items.Add(new TriggerCandidate { Settings = initial.Trigger, Status = "当前配置" }); trigger.SelectedIndex = 0;
-                microphoneFollow.Checked = initial.SwitchMicrophone; UpdateMethodHint();
+                deviceFingerprint = null;
+                return;
             }
-            Fill(headset, state.Endpoints, populated ? Target(headset) : initial.Connected.Output);
-            Fill(monitor, state.Endpoints, populated ? Target(monitor) : initial.Disconnected.Output);
-            Fill(headsetMic, state.CaptureEndpoints, populated ? Target(headsetMic) : initial.Connected.Microphone);
-            Fill(fallbackMic, state.CaptureEndpoints, populated ? Target(fallbackMic) : initial.Disconnected.Microphone);
-            Endpoint physical = initial.Resolve(new AudioSnapshot { Endpoints = state.Endpoints.ToList() }, "reference");
-            Fill(reference, state.Endpoints, populated ? Target(reference) : physical == null ? new EndpointTarget { EndpointId = initial.ReferenceEndpointId, DisplayName = Settings.ReferenceName } : EndpointTarget.For(physical), false);
-            populated = true; endpointFingerprint = fingerprint; changing = false;
+            var playback = Snapshot(state, false);
+            var capture = Snapshot(state, true);
+            string fingerprint = automaticDevices + "|" + (suggestedHeadset == null ? "" : suggestedHeadset.Id) + "|" +
+                (suggestedSpeaker == null ? "" : suggestedSpeaker.Id) + "|" +
+                string.Join("|", playback.Endpoints.Concat(capture.Endpoints).Select(e =>
+                    e.Id + ":" + e.State + ":" + e.Name + ":" + e.Flow + ":" + e.StableId));
+            if (fingerprint == deviceFingerprint || new[] { headset, monitor, reference, headsetMic, fallbackMic }.Any(c => c.DroppedDown)) return;
+            bool firstReady = !populated;
+            changing = true;
+            try
+            {
+                if (firstReady)
+                {
+                    initial = initial.Upgrade(playback, capture); method.SelectedIndex = (int)initial.Trigger.Kind;
+                    method.Enabled = true;
+                    if (initial.Trigger.Kind == TriggerKind.Hid && string.IsNullOrEmpty(initial.Trigger.DeviceId) &&
+                        state.Trigger != null && state.Trigger.Kind == TriggerKind.Hid)
+                        initial.Trigger = Json.Decode<TriggerSettings>(Json.Encode(state.Trigger));
+                    if (!AutomaticDevices)
+                    {
+                        trigger.Items.Add(new TriggerCandidate { Settings = initial.Trigger, Status = "当前配置" });
+                        trigger.SelectedIndex = 0;
+                    }
+                    headsetChoice = initial.Connected.Output; speakerChoice = initial.Disconnected.Output;
+                    microphoneFollow.Checked = initial.SwitchMicrophone;
+                    UpdateMethodHint();
+                }
+                Fill(headset, playback, headsetChoice, 0, AutomaticDevices ? null : "保持当前", DraftSuggestion(headsetChoice, headsetEdited, suggestedHeadset));
+                Fill(monitor, playback, speakerChoice, 0, AutomaticDevices ? "保持当前（耳机断开时不切换声音）" : "保持当前",
+                    DraftSuggestion(speakerChoice, speakerEdited, suggestedSpeaker));
+                string keepMicrophone = AutomaticDevices ? "保持当前（不切换麦克风）" : "保持当前";
+                Fill(headsetMic, capture, populated ? Target(headsetMic) : initial.Connected.Microphone, 1, keepMicrophone);
+                Fill(fallbackMic, capture, populated ? Target(fallbackMic) : initial.Disconnected.Microphone, 1, keepMicrophone);
+                Fill(reference, playback, populated ? Target(reference) : InitialReference(playback), 0, null);
+                populated = true; deviceFingerprint = fingerprint;
+            }
+            finally { changing = false; }
+            if (firstReady && initial.AutomaticSetupPending && AutomaticDevices) SetDevicesExpanded(true);
+            else if (expanded && !listed && !AutomaticDevices) LoadCandidates();
+        }
+        void UpdateSetupVisibility()
+        {
+            modes.Visible = routes.Visible = !initial.AutomaticSetupPending;
+        }
+        EndpointTarget InitialReference(AudioSnapshot playback)
+        {
+            if (initial.ReferenceTarget != null) return initial.ReferenceTarget;
+            Endpoint physical = initial.Resolve(playback, "reference");
+            return physical == null ? new EndpointTarget { EndpointId = initial.ReferenceEndpointId, DisplayName = Settings.ReferenceName } : EndpointTarget.For(physical);
+        }
+        static Endpoint ActiveSuggestion(Endpoint[] endpoints, Endpoint suggestion)
+        {
+            if (endpoints == null || suggestion == null) return null;
+            return endpoints.FirstOrDefault(e => e.Active && DeviceIdentity.Same(e.Id, suggestion.Id));
+        }
+        static string AutomaticLinkText(SwitchStatus state)
+        {
+            switch (state.StableLink)
+            {
+                case "Connected": return "耳机已连接";
+                case "Disconnected": return "耳机未连接";
+                default: return "正在确认耳机连接";
+            }
         }
     }
 }
