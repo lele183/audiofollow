@@ -34,9 +34,10 @@ class UiPreview
         var usb = new TriggerCandidate { Settings = new TriggerSettings { Kind = TriggerKind.UsbAudio, DeviceId = "usb:" + usbContainer, ContainerId = usbContainer, DisplayName = "USB 桌面声卡" }, Status = "音频可用" };
         var bt = new TriggerCandidate { Settings = new TriggerSettings { Kind = TriggerKind.Bluetooth, DeviceId = "bt-a", ContainerId = btContainer, ProtocolId = BluetoothIdentity.Classic,
             DisplayName = "我的蓝牙耳机 · 很长的设备名称用于检查窗口缩放与列表展示" }, Status = "已配对，未连接" };
-        Settings saved = null; string chosen = null; int writes = 0;
+        Settings saved = null; string chosen = null; int writes = 0, exports = 0;
         using (var form = new SettingsForm(delegate { return state; }, delegate(SwitchMode mode) { chosen = mode.ToString(); }, delegate { }, new Settings(),
-            delegate(Settings value) { saved = value; writes++; }, true, delegate(TriggerKind kind) { return new[] { kind == TriggerKind.Hid ? hid : kind == TriggerKind.UsbAudio ? usb : bt }; }))
+            delegate(Settings value) { saved = value; writes++; }, true, delegate(TriggerKind kind) { return new[] { kind == TriggerKind.Hid ? hid : kind == TriggerKind.UsbAudio ? usb : bt }; },
+            delegate { exports++; }))
         {
             form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-3000, -3000); form.Show(); Application.DoEvents();
             Capture(form, folder, "ui-monitor");
@@ -59,6 +60,7 @@ class UiPreview
             Assert(writes == 0, "switching trigger only changes draft");
             Capture(form, folder, "ui-settings-usb-draft");
             Button(form, "检查选中设备").PerformClick(); Assert(writes == 0, "inspection never saves");
+            Button(form, "导出报错报告").PerformClick(); Assert(exports == 1 && writes == 0, "export report invokes handler without saving");
             Button(form, "保存并应用").PerformClick();
             Assert(saved != null && saved.Trigger.Kind == TriggerKind.UsbAudio && saved.Connected.Output.EndpointId == "usb-output" &&
                 saved.Connected.Microphone.EndpointId == "usb-mic", "unique output and microphone recommendations saved");

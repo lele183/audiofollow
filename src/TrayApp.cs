@@ -70,6 +70,8 @@ namespace AudioFollow
             pause = new ToolStripMenuItem("暂停切换", null, delegate { engine.SetMode(SwitchMode.Paused); });
             menu.Items.AddRange(new ToolStripItem[] { auto, headset, monitor, pause, new ToolStripSeparator() });
             menu.Items.Add("重新检测设备", null, delegate { engine.Reconnect(); });
+            menu.Items.Add("导出报错报告", null, delegate { ExportReport(); });
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitThread(); });
             tray = new NotifyIcon { Icon = iconGood, Text = "声随 AudioFollow", ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += delegate { ShowSettings(); };
@@ -77,7 +79,7 @@ namespace AudioFollow
             ipc = new Ipc(HandleCommand);
             engine.StatusChanged += ScheduleUpdate;
             UpdateStatus();
-            AppFiles.Log("START version=1.3.0-preview.2; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
+            AppFiles.Log("START version=1.3.0-preview.3; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
             if (!background || settings.AutomaticSetupPending) ShowSettings();
         }
 
@@ -124,8 +126,14 @@ namespace AudioFollow
         public void ShowSettings()
         {
             if (form == null || form.IsDisposed)
-                form = new SettingsForm(engine, settings, hotkeys, delegate(Settings value) { settings = value; engine.Configure(value); });
+                form = new SettingsForm(engine, settings, hotkeys, delegate(Settings value) { settings = value; engine.Configure(value); }, ExportReport);
             form.Show(); form.WindowState = FormWindowState.Normal; form.Activate();
+        }
+
+        void ExportReport()
+        {
+            IWin32Window owner = form != null && !form.IsDisposed && form.Visible ? (IWin32Window)form : null;
+            DiagnosticReport.ExportAndReveal(owner, engine.Status, settings);
         }
 
         protected override void ExitThreadCore()

@@ -2,13 +2,13 @@
 
 选择一个触发设备，让 Windows 11 的声音输出和麦克风随连接状态切换。原生中文托盘应用，使用 .NET Framework 4.8，无联网服务、遥测或额外运行时。
 
-**v1.3.0-preview.2 是预览版。** 在 v1.3 预览版基础上新增首次打开自动识别耳机、重启/睡眠恢复时的 Windows StableId 唯一找回，以及未展开下拉框防误滚轮保护；v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
+**v1.3.0-preview.3 是预览版。** 在 v1.3 预览版基础上新增首次打开自动识别耳机、重启/睡眠恢复时的 Windows StableId 唯一找回、未展开下拉框防误滚轮保护，以及一键导出自动脱敏的报错报告；v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
 
 ![AudioFollow 设置界面，模拟设备数据](docs/ui-v1.3.png)
 
 ## 下载与安装
 
-从 [v1.3.0-preview.2 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.2) 下载 `AudioFollow-v1.3.0-preview.2-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
+从 [v1.3.0-preview.3 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.3) 下载 `AudioFollow-v1.3.0-preview.3-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
@@ -65,7 +65,7 @@ Windows 11 x64、.NET Framework 4.8、Windows 10/11 SDK（UnionMetadata）及 .N
 
 ```powershell
 .\Build.ps1      # dist\AudioFollow
-.\Test.ps1       # 112 项离线检查
+.\Test.ps1       # 121 项离线检查
 .\Preview.ps1    # 11 种模拟 UI 布局、交互与防误滚轮检查，不改变默认设备
 .\Package.ps1    # 构建、离线检查、ZIP、SHA-256
 # 以下为主动实机验收，会临时修改真实默认设备；先退出托盘程序
@@ -83,6 +83,7 @@ Windows 11 x64、.NET Framework 4.8、Windows 10/11 SDK（UnionMetadata）及 .N
 ```powershell
 .\AudioSwitchCtl.exe --status       # 活进程状态，包含触发器、原因、稳定状态和观测时间
 .\AudioSwitchCtl.exe --diagnose     # 独立回读 Windows 默认设备及当前触发器
+.\AudioSwitchCtl.exe --export-report # 导出已自动脱敏的报错报告（也可在托盘菜单或设置页点击「导出报错报告」）
 .\AudioSwitchCtl.exe --list-triggers Hid
 .\AudioSwitchCtl.exe --list-triggers UsbAudio
 .\AudioSwitchCtl.exe --list-triggers Bluetooth

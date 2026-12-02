@@ -131,7 +131,7 @@ class SwitchTests
     }
     static int Main()
     {
-        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); AutomaticHeadsetTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
+        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); AutomaticHeadsetTests(); DiagnosticTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
     }
 
@@ -369,5 +369,90 @@ class SwitchTests
         Check(previous.Resolve(output, 0, true) == null, "an unplugged pinned endpoint is not rebound");
         original.State = 1;
         Check(previous.Resolve(output, 0, true) == original, "original active endpoint is preferred to the recovered identity");
+    }
+
+    static void DiagnosticTests()
+    {
+        Exception caught = null;
+        try { throw new InvalidOperationException("line1\r\nline2", new ArgumentException("inner-bad")); }
+        catch (Exception ex) { caught = ex; }
+        string formatted = DiagnosticReport.FormatException(caught);
+        Check(formatted.Contains("System.InvalidOperationException") && formatted.Contains("0x") &&
+            formatted.Contains("ArgumentException") && formatted.Contains("Stack:") &&
+            !formatted.Contains("\n") && !formatted.Contains("\r"),
+            "formatted exception keeps type, hresult, inner exception, and single-line stack trace");
+
+        var snap = new AudioSnapshot();
+        snap.Endpoints.Add(new Endpoint { Id = "ep-active", Name = "Headset", Flow = 0, State = 1, StableId = "st-1" });
+        snap.Endpoints.Add(new Endpoint { Id = "ep-disabled", Name = "Disabled", Flow = 0, State = 2 });
+        snap.Endpoints.Add(new Endpoint { Id = "ep-unplugged", Name = "Unplugged", Flow = 0, State = 8 });
+        snap.Endpoints.Add(new Endpoint { Id = "ep-gone", Name = "Gone", Flow = 0, State = 4, StableId = "st-recover" });
+        snap.Endpoints.Add(new Endpoint { Id = "ep-new", Name = "Gone", Flow = 0, State = 1, StableId = "st-recover" });
+        Check(DiagnosticReport.DescribeTarget(EndpointTarget.Keep(), snap, 0) == "KeepCurrent", "diagnostic describes keep-current target");
+        Check(DiagnosticReport.DescribeTarget(new EndpointTarget { EndpointId = "ep-disabled" }, snap, 0) == "Disabled", "diagnostic identifies disabled target");
+        Check(DiagnosticReport.DescribeTarget(new EndpointTarget { EndpointId = "ep-unplugged" }, snap, 0) == "Unplugged", "diagnostic identifies unplugged target");
+        Check(DiagnosticReport.DescribeTarget(new EndpointTarget { EndpointId = "ep-gone", StableId = "st-recover" }, snap, 0) == "NotPresent(recoverableViaStableId)", "diagnostic identifies recoverable StableId target");
+        Check(DiagnosticReport.DescribeTarget(new EndpointTarget { EndpointId = "ep-missing" }, snap, 0) == "Missing(noStableId)", "diagnostic identifies missing target without StableId");
+
+        string epId = "{0.0.0.00000000}.{8dc8be16-d738-4b3a-bab8-078f82c1d6e8}";
+        string stableId = "{0.0.0.00000000}.{001.{F34722A1-79A4-4179-9A2D-5C56CEE819FA}}";
+        string containerId = "3fe43476-4a18-5228-a330-5080306ae4ee";
+        string hidPath = @"\\?\hid#vid_1532&pid_0552&mi_03&col01#8&132b5ccb&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        var settings = new Settings {
+            SchemaVersion = 3,
+            Trigger = new TriggerSettings { Kind = TriggerKind.Hid, DeviceId = hidPath, ContainerId = containerId, DisplayName = "Barracuda X 2022" },
+            Connected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = epId, DisplayName = "扬声器 (Razer Barracuda X 2.4)", StableId = stableId },
+                Microphone = EndpointTarget.Keep()
+            },
+            Disconnected = new RouteTargets { Output = EndpointTarget.Keep(), Microphone = EndpointTarget.Keep() }
+        };
+        var status = new SwitchStatus {
+            ProcessId = 1234, Mode = "Automatic", Link = "Connected", StableLink = "Connected",
+            Trigger = settings.Trigger, Message = "使用连接时设备组", Evidence = "HID E3 query (matched ACK)",
+            DefaultIds = new[] { epId, epId, epId }, DefaultNames = new[] { "扬声器 (Razer Barracuda X 2.4)", "扬声器 (Razer Barracuda X 2.4)", "扬声器 (Razer Barracuda X 2.4)" },
+            Endpoints = new[] {
+                new Endpoint { Id = epId, Name = "扬声器 (Razer Barracuda X 2.4)", State = 1, Flow = 0, StableId = stableId, ContainerId = containerId, Transport = "USB", FormFactor = 5 },
+                new Endpoint { Id = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}", Name = "旧未关联设备", State = 4, Flow = 0, ContainerId = "00000000-0000-0000-ffff-ffffffffffff" }
+            },
+            CaptureEndpoints = new Endpoint[0]
+        };
+        string[] logs = {
+            "2026-12-01T18:00:00Z Automatic | Connected | " + epId + " | HID " + hidPath,
+            @"2026-12-01T18:00:01Z ERROR at C:\Users\alice99\code\AudioFollow on MYWORKSTATION Bluetooth#Bluetoothaa:bb:cc:dd:ee:ff-11:22:33:44:55:66"
+        };
+        string report = DiagnosticReport.Build(status, settings, logs, true, "Windows 11 Test", "alice99", "MYWORKSTATION");
+        Check(!report.Contains("8dc8be16-d738-4b3a-bab8-078f82c1d6e8") &&
+            !report.Contains("F34722A1-79A4-4179-9A2D-5C56CEE819FA") &&
+            !report.Contains("3fe43476-4a18-5228-a330-5080306ae4ee") &&
+            !report.Contains("132b5ccb") &&
+            !report.Contains("aa:bb:cc:dd:ee:ff") &&
+            !report.Contains("11:22:33:44:55:66") &&
+            !report.Contains("alice99") &&
+            !report.Contains("MYWORKSTATION"),
+            "diagnostic report redacts endpoint IDs, StableIds, container GUIDs, HID instance paths, Bluetooth MACs, user paths, and hostnames");
+        Check(report.Contains("扬声器 (Razer Barracuda X 2.4)") &&
+            report.Contains("HID(1532:0552)#01") &&
+            report.Contains("EP-01") &&
+            report.Contains("STABLE-01") &&
+            report.Contains("<USER_PROFILE>") &&
+            report.Contains("<BT-AEP>") &&
+            report.Contains("已省略 1 个未关联配置的 NotPresent 历史端点"),
+            "diagnostic report keeps device names, VID/PID, consistent correlation tokens, and omits unrelated NotPresent endpoints");
+
+        string tempLog = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AudioFollow-logtest-" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            System.IO.File.WriteAllLines(tempLog + ".1", new[] { "old-1", "old-2", "old-3" });
+            System.IO.File.WriteAllLines(tempLog, new[] { "cur-1", "cur-2" });
+            string[] merged = DiagnosticReport.ReadRecentLogs(tempLog, 4);
+            Check(merged.SequenceEqual(new[] { "old-2", "old-3", "cur-1", "cur-2" }),
+                "recent log reader merges rotated backup log seamlessly up to limit");
+        }
+        finally
+        {
+            if (System.IO.File.Exists(tempLog)) System.IO.File.Delete(tempLog);
+            if (System.IO.File.Exists(tempLog + ".1")) System.IO.File.Delete(tempLog + ".1");
+        }
     }
 }

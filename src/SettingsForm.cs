@@ -154,11 +154,12 @@ namespace AudioFollow
         const string AutomaticInstructions = "连上或插上耳机，声随会帮你选好。保存后，耳机一连上就会自动切过去。";
         public bool AllowClose;
 
-        public SettingsForm(SwitchEngine engine, Settings settings, HotkeyWindow hotkeys, Action<Settings> save)
-            : this(delegate { return engine.Status; }, engine.SetMode, engine.Reconnect, settings, save, null, null) { }
+        public SettingsForm(SwitchEngine engine, Settings settings, HotkeyWindow hotkeys, Action<Settings> save, Action exportReport = null)
+            : this(delegate { return engine.Status; }, engine.SetMode, engine.Reconnect, settings, save, null, null, exportReport) { }
 
         internal SettingsForm(Func<SwitchStatus> read, Action<SwitchMode> setMode, Action reconnect,
-            Settings settings, Action<Settings> save, bool? previewStartup, Func<TriggerKind, TriggerCandidate[]> catalog = null)
+            Settings settings, Action<Settings> save, bool? previewStartup, Func<TriggerKind, TriggerCandidate[]> catalog = null,
+            Action exportReport = null)
         {
             this.read = read; this.save = save; initial = settings.Copy(); preview = previewStartup.HasValue; previewCatalog = catalog;
             Text = "声随 AudioFollow · v1.3 预览版"; Font = new Font("Microsoft YaHei UI", 9F);
@@ -249,13 +250,26 @@ namespace AudioFollow
             microphoneFollow.CheckedChanged += delegate { if (!changing) { UpdateMicrophoneSelectors(); Dirty(); } };
             switchToNewHeadset.CheckedChanged += delegate { if (!changing) Dirty(); };
             startup = new CheckBox { Text = "登录 Windows 后在后台启动", AutoSize = true, ForeColor = UiTheme.Ink,
-                Margin = new Padding(0, 14, 0, 10), Checked = previewStartup ?? Startup.Enabled };
+                Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 0, 4), Checked = previewStartup ?? Startup.Enabled };
             startup.CheckedChanged += delegate {
                 if (changing || preview) return;
                 try { Startup.Set(startup.Checked); }
                 catch (Exception ex) { changing = true; startup.Checked = !startup.Checked; changing = false; MessageBox.Show(this, ex.Message, "无法修改登录启动"); }
             };
-            root.Controls.Add(startup);
+            var export = new Button { Text = "导出报错报告", AutoSize = true, Anchor = AnchorStyles.Right, FlatStyle = FlatStyle.Flat,
+                ForeColor = UiTheme.Ink, BackColor = Color.White, Padding = new Padding(8, 4, 8, 4), Margin = new Padding(0, 2, 0, 2),
+                Cursor = Cursors.Hand, AccessibleName = "导出报错报告" };
+            export.FlatAppearance.BorderColor = UiTheme.Line;
+            export.Click += delegate {
+                if (exportReport != null) exportReport();
+                else if (!preview) DiagnosticReport.ExportAndReveal(this, read(), initial);
+            };
+            var footerBar = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 12, 0, 8) };
+            footerBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
+            footerBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+            footerBar.Controls.Add(startup, 0, 0);
+            footerBar.Controls.Add(export, 1, 0);
+            root.Controls.Add(footerBar);
             root.Controls.Add(Label("Ctrl + Alt + F10  切换设备    /    Ctrl + Alt + F11  恢复自动", 9, UiTheme.Muted));
             root.Controls.Add(Label("关闭窗口后留在托盘；只改变默认设备，不会录音。", 9, UiTheme.Muted));
             VisibleChanged += delegate { if (Visible) RefreshStatus(); };

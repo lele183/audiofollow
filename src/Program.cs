@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("AudioFollow - Voice and playback routing")]
 [assembly: System.Reflection.AssemblyDescription("Automatic playback and microphone routing for Windows 11")]
 [assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.2")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.3")]
 [assembly: System.Runtime.InteropServices.ComVisible(false)]
 
 namespace AudioFollow
@@ -26,11 +26,12 @@ namespace AudioFollow
                 switch (command)
                 {
                     case "--help":
-                        Console.WriteLine("AudioFollow.exe [--background]\r\nAudioSwitchCtl.exe --status|--headset|--monitor|--toggle|--auto|--pause|--refresh|--show|--exit\r\nAudioSwitchCtl.exe --diagnose|--probe [seconds]|--verify-routing|--install-startup|--uninstall-startup\r\nAudioSwitchCtl.exe --list-triggers Hid|UsbAudio|Bluetooth\r\nAudioSwitchCtl.exe --check-trigger <settings.json> (read-only)");
+                        Console.WriteLine("AudioFollow.exe [--background]\r\nAudioSwitchCtl.exe --status|--headset|--monitor|--toggle|--auto|--pause|--refresh|--show|--exit\r\nAudioSwitchCtl.exe --diagnose|--export-report [path]|--probe [seconds]|--verify-routing|--install-startup|--uninstall-startup\r\nAudioSwitchCtl.exe --list-triggers Hid|UsbAudio|Bluetooth\r\nAudioSwitchCtl.exe --check-trigger <settings.json> (read-only)");
                         return 0;
                     case "--install-startup": Startup.Set(true); Console.WriteLine(Startup.Command); return 0;
                     case "--uninstall-startup": Startup.Set(false); Console.WriteLine("Startup disabled."); return 0;
                     case "--diagnose": return Diagnose();
+                    case "--export-report": return ExportReport(args);
                     case "--probe": return Probe(args);
                     case "--verify-routing": return VerifyRouting();
                     case "--list-triggers": return ListTriggers(args);
@@ -55,19 +56,27 @@ namespace AudioFollow
                     }
                     try
                     {
-                        AppFiles.Log("START version=1.3.0-preview.2; process=" + Process.GetCurrentProcess().Id);
+                        AppFiles.Log("START version=1.3.0-preview.3; process=" + Process.GetCurrentProcess().Id);
                         Application.EnableVisualStyles();
                         Application.SetCompatibleTextRenderingDefault(false);
                         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                         Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) {
-                            try { AppFiles.Log("UI ERROR " + e.Exception); } catch { }
-                            MessageBox.Show(e.Exception.Message, "耳机自动切换");
+                            try { AppFiles.Log("UI ERROR " + DiagnosticReport.FormatException(e.Exception)); } catch { }
+                            MessageBox.Show(e.Exception.Message, "声随 AudioFollow");
+                        };
+                        AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e) {
+                            var unhandled = e.ExceptionObject as Exception;
+                            try { AppFiles.Log("UNHANDLED terminating=" + e.IsTerminating + " " + (unhandled != null ? DiagnosticReport.FormatException(unhandled) : Convert.ToString(e.ExceptionObject))); } catch { }
+                        };
+                        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += delegate(object sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e) {
+                            try { AppFiles.Log("TASK ERROR " + DiagnosticReport.FormatException(e.Exception)); } catch { }
+                            e.SetObserved();
                         };
                         Application.Run(new TrayApp(command == "--background"));
                     }
                     catch (Exception ex)
                     {
-                        try { AppFiles.Log("FATAL " + ex); } catch { }
+                        try { AppFiles.Log("FATAL " + DiagnosticReport.FormatException(ex)); } catch { }
                         throw;
                     }
                     finally { mutex.ReleaseMutex(); }
@@ -80,6 +89,42 @@ namespace AudioFollow
                 if (command == "" || command == "--background") MessageBox.Show(ex.Message, "耳机自动切换启动失败");
                 return 1;
             }
+        }
+
+        static int ExportReport(string[] args)
+        {
+            if (args.Length > 2) throw new ArgumentException("Use --export-report [output.txt].");
+            string outputPath = args.Length == 2 ? args[1] : null;
+            Settings settings = Settings.Load();
+            SwitchStatus current = null;
+            string running;
+            if (Ipc.Send("status", out running))
+            {
+                try { current = Json.Decode<SwitchStatus>(running); } catch { }
+            }
+            if (current == null)
+            {
+                using (var audio = new AudioCore(null))
+                using (var microphones = new AudioCore(null, 1))
+                {
+                    AudioSnapshot playback = audio.Read();
+                    AudioSnapshot capture = microphones.Read();
+                    settings = settings.Upgrade(playback, capture);
+                    current = new SwitchStatus {
+                        ProcessId = 0, UpdatedUtc = DateTime.UtcNow.ToString("o"),
+                        Mode = "Stopped", Link = "Unknown", StableLink = "Unknown",
+                        Trigger = settings.Trigger, Message = "托盘程序未运行（离线快照）",
+                        SwitchMicrophone = settings.SwitchMicrophone,
+                        DefaultIds = playback.Defaults, DefaultNames = playback.Defaults.Select(playback.NameOf).ToArray(),
+                        CaptureDefaultIds = capture.Defaults, CaptureDefaultNames = capture.Defaults.Select(capture.NameOf).ToArray(),
+                        Endpoints = playback.AllEndpoints.ToArray(),
+                        CaptureEndpoints = capture.AllEndpoints.ToArray()
+                    };
+                }
+            }
+            string path = DiagnosticReport.Export(current, settings, outputPath);
+            Console.WriteLine(path);
+            return 0;
         }
 
         static int Diagnose()

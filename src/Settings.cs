@@ -210,6 +210,7 @@ namespace AudioFollow
         public static readonly string SettingsFile = Path.Combine(Folder, "settings.json");
         public static readonly string StatusFile = Path.Combine(Folder, "status.json");
         public static readonly string LogFile = Path.Combine(Folder, "switcher.log");
+        public static readonly string ReportsFolder = Path.Combine(Folder, "reports");
         static readonly object logLock = new object();
 
         public static void WriteAtomic(string path, string text)

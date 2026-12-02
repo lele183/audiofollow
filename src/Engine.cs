@@ -25,7 +25,7 @@ namespace AudioFollow
     public sealed class SwitchStatus
     {
         public int ProcessId;
-        public string Version = "1.3.0-preview.2";
+        public string Version = "1.3.0-preview.3";
         public string UpdatedUtc, Mode, Link, Evidence, RawFrame, Message, Error;
         public TriggerSettings Trigger;
         public string StableLink, ObservedUtc;
@@ -100,7 +100,7 @@ namespace AudioFollow
             AudioSnapshot audio = null;
             AudioSnapshot capture = null;
             string lastSpeakerSuggestion = null;
-            string error = null, message = null, outputSwitchError = null, inputSwitchError = null, inputReadError = null;
+            string error = null, message = null, outputSwitchError = null, inputSwitchError = null, inputReadError = null, lastInputReadKey = null;
             using (session = new TriggerSession(delegate(TriggerSettings value) {
                 return TriggerCatalog.Create(value, delegate { if (!stopping) wake.Set(); });
             }))
@@ -141,11 +141,18 @@ namespace AudioFollow
                                     if (microphones == null) microphones = new AudioCore(delegate { Interlocked.Exchange(ref captureDirty, 1); wake.Set(); }, 1);
                                     capture = microphones.Read();
                                     inputReadError = null;
+                                    lastInputReadKey = null;
                                     nextCaptureRead = settling ? Math.Min(settleUntil, now + 400) : now + 30000;
                                 }
                                 catch (Exception ex)
                                 {
                                     inputReadError = "无法读取麦克风设备：" + ex.Message;
+                                    string inputKey = DiagnosticReport.ExceptionKey(ex);
+                                    if (inputKey != lastInputReadKey)
+                                    {
+                                        try { AppFiles.Log("CAPTURE ERROR " + DiagnosticReport.FormatException(ex)); } catch { }
+                                        lastInputReadKey = inputKey;
+                                    }
                                     if (microphones != null) { microphones.Dispose(); microphones = null; }
                                     if (capture == null) capture = new AudioSnapshot();
                                     nextCaptureRead = now + 2000;
@@ -284,11 +291,24 @@ namespace AudioFollow
                                 HotkeyToggleRegistered = hotkeyToggle, HotkeyAutomaticRegistered = hotkeyAutomatic,
                                 WorkerIterations = iterations, AudioReads = audioReads, StatusWrites = statusWrites
                             };
+                            string outputDiag = targets != null && !targets.Output.KeepCurrent && desired == null && !waitingForSaved
+                                ? DiagnosticReport.DescribeTarget(targets.Output, audio, 0) : null;
+                            string micDiag = settings.SwitchMicrophone && targets != null && !targets.Microphone.KeepCurrent &&
+                                inputReadError == null && desiredMicrophone == null && !settling &&
+                                !(discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred)
+                                ? DiagnosticReport.DescribeTarget(targets.Microphone, capture, 1) : null;
                             string entry = mode + " | " + link.State + " | " + message + " | " +
                                 string.Join(", ", audio.Defaults) + " | input=" + string.Join(", ", capture.Defaults) +
                                 " | micFollow=" + settings.SwitchMicrophone + " | " + error + " | " + microphoneError;
                             bool changed = entry != lastLog;
-                            if (changed) { AppFiles.Log(entry + " | " + link.Reason); lastLog = entry; }
+                            if (changed)
+                            {
+                                string detail = link.Reason ?? "";
+                                if (outputDiag != null) detail += (detail.Length > 0 ? "; " : "") + "outputTarget=" + outputDiag;
+                                if (micDiag != null) detail += (detail.Length > 0 ? "; " : "") + "micTarget=" + micDiag;
+                                AppFiles.Log(entry + " | " + detail);
+                                lastLog = entry;
+                            }
                             string uiKey = entry + "|" + link.Reason + "|" + stableLink + "|" + link.DeviceId + "|" + settings.Trigger.DeviceId + "|" + hotkeyToggle + "|" + hotkeyAutomatic + "|" +
                                 (suggestedHeadset == null ? "" : suggestedHeadset.Id) + "|" + (suggestedSpeaker == null ? "" : suggestedSpeaker.Id) + "|" +
                                 string.Join("|", audio.AllEndpoints.Concat(capture.AllEndpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name + ":" + e.StableId));
@@ -304,6 +324,7 @@ namespace AudioFollow
                         catch (Exception ex)
                         {
                             string text = ex.Message;
+                            string errorKey = DiagnosticReport.ExceptionKey(ex);
                             status = new SwitchStatus {
                                 ProcessId = processId, UpdatedUtc = DateTime.UtcNow.ToString("o"),
                                 Mode = mode.ToString(), Link = "Unknown", StableLink = "Unknown",
@@ -316,7 +337,7 @@ namespace AudioFollow
                             };
                             NotifyStatus();
                             lastUiKey = null;
-                            if (text != lastLog) { try { AppFiles.Log("ERROR " + text); } catch { } lastLog = text; }
+                            if (errorKey != lastLog) { try { AppFiles.Log("ERROR " + DiagnosticReport.FormatException(ex)); } catch { } lastLog = errorKey; }
                             try { AppFiles.WriteAtomic(AppFiles.StatusFile, Json.Encode(status)); } catch { }
                             nextRead = nextCaptureRead = 0;
                             if (core != null) { core.Dispose(); core = null; }

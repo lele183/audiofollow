@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0-preview.3 — 2026-12-01
+
+- Add one-click sanitized diagnostic/error report export in the tray menu, settings window ("导出报错报告"), and CLI (`--export-report [path]`), automatically redacting raw endpoint IDs, StableIds, container GUIDs, HID instance paths, Bluetooth addresses, and user profile paths into consistent correlation tokens.
+- Enhance error logs with exception types, HRESULTs, collapsed single-line stack traces, target endpoint unavailability states (`Disabled`/`Unplugged`/`NotPresent`/`Missing`), and global unhandled/unobserved task exception handlers.
+- Expand automated verification to 121 offline checks plus export-button UI verification.
+
 ## 1.3.0-preview.2 — 2026-12-01
 
 - Add a first-setup automatic headset recommendation and speaker fallback without requiring beginners to choose a trigger protocol.
