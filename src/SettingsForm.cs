@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -146,7 +147,7 @@ namespace AudioFollow
         readonly Func<TriggerKind, TriggerCandidate[]> previewCatalog;
         Settings initial;
         EndpointTarget headsetChoice, speakerChoice;
-        bool headsetEdited, speakerEdited;
+        bool headsetEdited, speakerEdited, dirty;
         bool populated, changing, expanded, listed;
         int catalogGeneration, checkGeneration;
         System.Threading.CancellationTokenSource catalogCancel, checkCancel;
@@ -286,7 +287,20 @@ namespace AudioFollow
         static void Cancel(ref System.Threading.CancellationTokenSource source)
         { if (source != null) { source.Cancel(); source.Dispose(); source = null; } }
         void CancelCheck() { checkGeneration++; Cancel(ref checkCancel); check.Enabled = true; }
-        void Dirty() { saved.Text = "待保存"; saved.ForeColor = Color.FromArgb(165, 102, 32); }
+        void Dirty() { dirty = true; saved.Text = "待保存"; saved.ForeColor = Color.FromArgb(165, 102, 32); }
+        public void SyncPersistedSettings(Settings updated)
+        {
+            if (dirty || updated == null) return;
+            initial = updated.Copy();
+            if (populated)
+            {
+                headsetChoice = initial.Connected.Output;
+                speakerChoice = initial.Disconnected.Output;
+                headsetEdited = speakerEdited = false;
+                deviceFingerprint = null;
+                if (Visible) RefreshStatus();
+            }
+        }
         internal void SetDevicesExpanded(bool value)
         {
             expanded = value; devices.Visible = value; devicesToggle.Text = value ? "配置设备  −" : "配置设备  +";
@@ -327,23 +341,36 @@ namespace AudioFollow
             string keepText = "保持当前", Endpoint suggested = null)
         {
             Endpoint original = snapshot.AllEndpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, selected.EndpointId));
-            Endpoint match = suggested ?? selected.Resolve(snapshot, flow, true) ?? original;
-            Endpoint[] choices = snapshot.AllEndpoints.Where(e => e.Flow == flow && (e.State != 4 || e == original)).ToArray();
+            Endpoint resolved = selected.Resolve(snapshot, flow, true);
+            Endpoint match = suggested ?? resolved ?? original;
+            bool rebound = suggested == null && resolved != null && !DeviceIdentity.Same(resolved.Id, selected.EndpointId);
+            Endpoint[] choices = snapshot.AllEndpoints.Where(e => e.Flow == flow && (e.State != 4 || (e == original && !rebound))).ToArray();
+            var nameCounts = choices.GroupBy(e => e.Name ?? "").ToDictionary(g => g.Key, g => g.Count());
+            var nameOrdinals = new Dictionary<string, int>();
             combo.BeginUpdate();
             try
             {
                 combo.Items.Clear();
                 if (keepText != null) combo.Items.Add(new Choice { Target = EndpointTarget.Keep(), Text = keepText });
                 int selectedIndex = keepText != null && selected.KeepCurrent && suggested == null ? 0 : -1;
-                int ordinal = 0;
                 foreach (Endpoint endpoint in choices.OrderBy(e => !e.Active).ThenBy(e => e.Name).ThenBy(e => e.Id))
                 {
                     bool matches = endpoint == match;
+                    string key = endpoint.Name ?? "";
+                    string suffix = "";
+                    if (nameCounts[key] > 1)
+                    {
+                        int ordinal;
+                        nameOrdinals.TryGetValue(key, out ordinal);
+                        nameOrdinals[key] = ++ordinal;
+                        suffix = " · 同名设备 " + ordinal;
+                    }
                     int index = combo.Items.Add(new Choice {
-                        Target = matches && suggested == null ? selected : EndpointTarget.For(endpoint),
+                        Target = matches && suggested == null
+                            ? (rebound ? EndpointTarget.For(endpoint) : selected.WithMetadata(endpoint))
+                            : EndpointTarget.For(endpoint),
                         Suggested = matches && suggested != null,
-                        Text = EndpointText(endpoint) +
-                            (choices.Count(e => e.Name == endpoint.Name) > 1 ? " · 同名设备 " + (++ordinal) : "")
+                        Text = EndpointText(endpoint) + suffix
                     });
                     if (matches) selectedIndex = index;
                 }
@@ -507,16 +534,16 @@ namespace AudioFollow
                 return;
             }
             value.Connected = new RouteTargets {
-                Output = WithStableId(connectedOutput, state.Endpoints, 0),
-                Microphone = WithStableId(Target(headsetMic), state.CaptureEndpoints, 1)
+                Output = WithIdentity(connectedOutput, state.Endpoints, 0),
+                Microphone = WithIdentity(Target(headsetMic), state.CaptureEndpoints, 1)
             };
             value.Disconnected = new RouteTargets {
-                Output = WithStableId(disconnectedOutput, state.Endpoints, 0),
-                Microphone = WithStableId(Target(fallbackMic), state.CaptureEndpoints, 1)
+                Output = WithIdentity(disconnectedOutput, state.Endpoints, 0),
+                Microphone = WithIdentity(Target(fallbackMic), state.CaptureEndpoints, 1)
             };
             if (value.Trigger.Kind == TriggerKind.Hid)
             {
-                EndpointTarget selectedReference = WithStableId(Target(reference), state.Endpoints, 0);
+                EndpointTarget selectedReference = WithIdentity(Target(reference), state.Endpoints, 0);
                 value.ReferenceEndpointId = selectedReference.EndpointId;
                 value.ReferenceTarget = value.ReferenceTarget != null || !string.IsNullOrEmpty(selectedReference.EndpointId) ? selectedReference : null;
             }
@@ -534,6 +561,7 @@ namespace AudioFollow
                 SetSavedTarget(headsetMic, initial.Connected.Microphone); SetSavedTarget(fallbackMic, initial.Disconnected.Microphone);
                 if (value.Trigger.Kind == TriggerKind.Hid && initial.ReferenceTarget != null) SetSavedTarget(reference, initial.ReferenceTarget);
                 UpdateSetupVisibility();
+                dirty = false;
                 saved.Text = "已保存并应用"; saved.ForeColor = UiTheme.Green;
             }
             catch (Exception ex) { saved.Text = "未保存：" + ex.Message; saved.ForeColor = Color.FromArgb(166, 53, 37); }
@@ -547,13 +575,12 @@ namespace AudioFollow
             return recommended != null && DeviceIdentity.Same(recommended.Id, choice.Target.EndpointId)
                 ? EndpointTarget.For(recommended) : target;
         }
-        static EndpointTarget WithStableId(EndpointTarget target, Endpoint[] endpoints, int flow)
+        static EndpointTarget WithIdentity(EndpointTarget target, Endpoint[] endpoints, int flow)
         {
-            if (target.KeepCurrent || string.IsNullOrEmpty(target.EndpointId) || !string.IsNullOrEmpty(target.StableId) || endpoints == null)
+            if (target.KeepCurrent || string.IsNullOrEmpty(target.EndpointId) || endpoints == null)
                 return target;
-            Endpoint exact = endpoints.FirstOrDefault(e => e.Active && e.Flow == flow && DeviceIdentity.Same(e.Id, target.EndpointId));
-            if (exact == null || string.IsNullOrEmpty(exact.StableId)) return target;
-            return new EndpointTarget { EndpointId = target.EndpointId, DisplayName = target.DisplayName, StableId = exact.StableId };
+            Endpoint exact = endpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, target.EndpointId));
+            return exact == null ? target : target.WithMetadata(exact);
         }
         Endpoint DraftSuggestion(EndpointTarget target, bool edited, Endpoint suggestion)
         {
@@ -600,7 +627,7 @@ namespace AudioFollow
             string fingerprint = automaticDevices + "|" + (suggestedHeadset == null ? "" : suggestedHeadset.Id) + "|" +
                 (suggestedSpeaker == null ? "" : suggestedSpeaker.Id) + "|" +
                 string.Join("|", playback.Endpoints.Concat(capture.Endpoints).Select(e =>
-                    e.Id + ":" + e.State + ":" + e.Name + ":" + e.Flow + ":" + e.StableId));
+                    e.Id + ":" + e.State + ":" + e.Name + ":" + e.Flow + ":" + e.StableId + ":" + e.ContainerId + ":" + e.FormFactor + ":" + e.JackSubType));
             if (fingerprint == deviceFingerprint || new[] { headset, monitor, reference, headsetMic, fallbackMic }.Any(c => c.DroppedDown)) return;
             bool firstReady = !populated;
             changing = true;
@@ -626,9 +653,9 @@ namespace AudioFollow
                 Fill(monitor, playback, speakerChoice, 0, AutomaticDevices ? "保持当前（耳机断开时不切换声音）" : "保持当前",
                     DraftSuggestion(speakerChoice, speakerEdited, suggestedSpeaker));
                 string keepMicrophone = AutomaticDevices ? "保持当前（不切换麦克风）" : "保持当前";
-                Fill(headsetMic, capture, populated ? Target(headsetMic) : initial.Connected.Microphone, 1, keepMicrophone);
-                Fill(fallbackMic, capture, populated ? Target(fallbackMic) : initial.Disconnected.Microphone, 1, keepMicrophone);
-                Fill(reference, playback, populated ? Target(reference) : InitialReference(playback), 0, null);
+                Fill(headsetMic, capture, populated && dirty ? Target(headsetMic) : initial.Connected.Microphone, 1, keepMicrophone);
+                Fill(fallbackMic, capture, populated && dirty ? Target(fallbackMic) : initial.Disconnected.Microphone, 1, keepMicrophone);
+                Fill(reference, playback, populated && dirty ? Target(reference) : InitialReference(playback), 0, null);
                 populated = true; deviceFingerprint = fingerprint;
             }
             finally { changing = false; }

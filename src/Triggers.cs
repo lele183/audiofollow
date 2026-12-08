@@ -43,6 +43,10 @@ namespace AudioFollow
         readonly HeadsetSensor sensor;
         public HidTriggerDetector(TriggerSettings settings) { sensor = new HeadsetSensor(settings.DeviceId); }
         public WaitHandle Ready { get { return sensor.ReadReady; } }
+        public long TxQueries { get { return sensor.TxQueries; } }
+        public long RxReports { get { return sensor.RxReports; } }
+        public int ReopenCount { get { return sensor.ReopenCount; } }
+        public DateTime? LastRxUtc { get { return sensor.LastRxUtc; } }
         public TriggerReading Current
         {
             get
@@ -92,6 +96,7 @@ namespace AudioFollow
         public LinkState StableState { get { return debounce.Stable; } }
         public int NextCheckMs(long now) { return debounce.NextCheckMs(now); }
         public WaitHandle Ready { get { return detector == null ? null : detector.Ready; } }
+        public HidTriggerDetector HidDetector { get { return detector as HidTriggerDetector; } }
         public TriggerSession(Func<TriggerSettings, ITriggerDetector> create) { this.create = create; }
         public void Replace(TriggerSettings settings)
         {

@@ -98,11 +98,16 @@ namespace AudioFollow
         readonly LinkProtocol protocol = new LinkProtocol();
         string selectedId;
         public string DeviceId { get; private set; }
-        long lastQuery, lastVerified, lastOpen;
+        long lastQuery, lastVerified, lastOpen, openedAt;
+        int silentReopens;
         LinkReading current = new LinkReading { State = LinkState.Unknown, Evidence = "Not queried yet" };
         public Action<string> Trace;
         public LinkReading Current { get { return current; } }
         public System.Threading.WaitHandle ReadReady { get { return device == null ? null : device.ReadReady; } }
+        public long TxQueries { get; private set; }
+        public long RxReports { get; private set; }
+        public int ReopenCount { get; private set; }
+        public DateTime? LastRxUtc { get; private set; }
 
         public HeadsetSensor(string selectedId = null)
         {
@@ -110,7 +115,30 @@ namespace AudioFollow
             protocol.OnReading = delegate(LinkReading reading) {
                 current = reading;
                 lastVerified = Stopwatch.GetTimestamp();
+                silentReopens = 0;
             };
+        }
+
+        internal static int SilentReopenSeconds(int reopenCount)
+        {
+            if (reopenCount <= 0) return 15;
+            if (reopenCount == 1) return 30;
+            return 60;
+        }
+
+        internal static bool ShouldReopenForSilence(bool hasVerified, double elapsedSinceVerified, double elapsedSinceOpened, int reopenCount)
+        {
+            if (hasVerified) return elapsedSinceVerified > 45;
+            return elapsedSinceOpened >= SilentReopenSeconds(reopenCount);
+        }
+
+        internal static string SilenceEvidence(bool wasVerified, int reopenCount, long txQueries, long rxReports)
+        {
+            if (wasVerified)
+                return "45 秒内未收到无线状态回包，正在重新连接接收器（重试 " + reopenCount + "，发包 " + txQueries + " / 回包 " + rxReports + "）";
+            if (rxReports == 0)
+                return "接收器已打开但持续未收到无线应答（重试 " + reopenCount + "，发包 " + txQueries + " / 回包 0）；请开关耳机或重插接收器";
+            return "接收器已打开但未收到有效状态回包（重试 " + reopenCount + "，发包 " + txQueries + " / 回包 " + rxReports + "）";
         }
 
         public void Poll(int timeoutMs, bool forceRead = true)
@@ -130,8 +158,10 @@ namespace AudioFollow
                     DeviceId = found[0].Path;
                     selectedId = DeviceId;
                     protocol.Reset();
+                    openedAt = now;
                     lastQuery = 0;
-                    Set(LinkState.Unknown, "Receiver opened; waiting for verified link status");
+                    if (ReopenCount == 0)
+                        Set(LinkState.Unknown, "Receiver opened; waiting for verified link status");
                 }
                 catch (Exception ex) { Set(LinkState.Unknown, "HID open error: " + ex.Message); return; }
             }
@@ -142,23 +172,43 @@ namespace AudioFollow
                     byte[] query = protocol.NewQuery();
                     if (Trace != null) Trace("TX " + BitConverter.ToString(query));
                     if (!device.Write(query, 500)) throw new TimeoutException("HID status query write timed out.");
+                    TxQueries++;
                     lastQuery = now;
                 }
                 // The pending overlapped read stays armed between worker wakeups.
                 if (!forceRead) return;
-                byte[] data = device.Read(timeoutMs);
-                if (data != null)
+                for (int i = 0; i < 16; i++)
                 {
+                    byte[] data = device.Read(i == 0 ? timeoutMs : 0);
+                    if (data == null) break;
+                    RxReports++;
+                    LastRxUtc = DateTime.UtcNow;
                     if (Trace != null) Trace("RX " + BitConverter.ToString(data));
                     protocol.Feed(data);
                 }
-                if (lastVerified != 0 && Elapsed(Stopwatch.GetTimestamp(), lastVerified) > 45)
-                    Set(LinkState.Unknown, "No verified link response for 45 seconds; preserving current output");
+                long checkNow = Stopwatch.GetTimestamp();
+                bool hasVerified = lastVerified != 0;
+                double sinceVerified = hasVerified ? Elapsed(checkNow, lastVerified) : 0;
+                double sinceOpened = openedAt != 0 ? Elapsed(checkNow, openedAt) : 0;
+                if (ShouldReopenForSilence(hasVerified, sinceVerified, sinceOpened, silentReopens))
+                {
+                    device.Dispose();
+                    device = null;
+                    protocol.Reset();
+                    lastQuery = 0;
+                    lastVerified = 0;
+                    openedAt = 0;
+                    lastOpen = checkNow;
+                    silentReopens++;
+                    ReopenCount++;
+                    Set(LinkState.Unknown, SilenceEvidence(hasVerified, ReopenCount, TxQueries, RxReports));
+                }
             }
             catch (Exception ex)
             {
                 device.Dispose();
                 device = null;
+                openedAt = 0;
                 Set(LinkState.Unknown, "HID read error: " + ex.Message);
                 lastOpen = 0;
             }
@@ -169,7 +219,8 @@ namespace AudioFollow
             if (device != null) device.Dispose();
             device = null;
             protocol.Reset();
-            lastOpen = lastQuery = lastVerified = 0;
+            lastOpen = lastQuery = lastVerified = openedAt = 0;
+            silentReopens = 0;
             Set(LinkState.Unknown, "Reconnecting after device/power change");
         }
 

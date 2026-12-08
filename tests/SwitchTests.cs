@@ -131,7 +131,7 @@ class SwitchTests
     }
     static int Main()
     {
-        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); AutomaticHeadsetTests(); DiagnosticTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
+        try { ProtocolTests(); RoutingTests(); MicrophoneTests(); TriggerTests(); MigrationTests(); IndependentRoutingTests(); AutomaticHeadsetTests(); ContainerRecoveryTests(); ReliabilityTests(); DiagnosticTests(); Console.WriteLine("All " + passed + " checks passed."); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
     }
 
@@ -371,6 +371,285 @@ class SwitchTests
         Check(previous.Resolve(output, 0, true) == original, "original active endpoint is preferred to the recovered identity");
     }
 
+    static void ContainerRecoveryTests()
+    {
+        const string monitorContainer = "0216b3a6-6f73-59bc-9926-e1899d39ce2f";
+        const string otherMonitorContainer = "20adab50-930e-5e9b-88ce-f84adb0e2d35";
+        const string hdmiJack = "{D1B9CC2A-F519-417F-91C9-55FA65481001}";
+        const string baseContainer = "00000000-0000-0000-ffff-ffffffffffff";
+
+        var oldMonitor = new Endpoint {
+            Id = "xv271u-old", Name = "XV271U M3 (NVIDIA High Definition Audio)", Flow = 0, State = 4,
+            StableId = "stable-old", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        var newMonitor = new Endpoint {
+            Id = "xv271u-new", Name = "XV271U M3 (NVIDIA High Definition Audio)", Flow = 0, State = 1,
+            StableId = "stable-new", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        var secondMonitor = new Endpoint {
+            Id = "vh240a", Name = "HP VH240a (NVIDIA High Definition Audio)", Flow = 0, State = 1,
+            StableId = "stable-hp", ContainerId = otherMonitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        var snap = new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor, secondMonitor }, NotPresentEndpoints = new List<Endpoint> { oldMonitor } };
+
+        var saved = EndpointTarget.For(oldMonitor);
+        Check(saved.ContainerId == monitorContainer && saved.FormFactor == 9 && saved.JackSubType == hdmiJack,
+            "EndpointTarget.For captures non-base ContainerId, FormFactor, and JackSubType");
+        string recoveryKind;
+        Check(saved.Resolve(snap, 0, false, out recoveryKind) == null,
+            "container recovery waits during startup settle");
+        Check(saved.Resolve(snap, 0, true, out recoveryKind) == newMonitor && recoveryKind == "Container",
+            "NVIDIA HDMI/DP pin swap recovers via ContainerId + FormFactor + JackSubType when StableId changes");
+
+        var legacyTarget = new EndpointTarget { EndpointId = oldMonitor.Id, DisplayName = oldMonitor.Name };
+        Check(legacyTarget.Resolve(snap, 0, true, out recoveryKind) == newMonitor && recoveryKind == "Container",
+            "legacy target without persisted metadata recovers using StillPresent NotPresent original properties");
+
+        snap.NotPresentEndpoints.Add(new Endpoint {
+            Id = "xv271u-ancient", Name = oldMonitor.Name, Flow = 0, State = 4,
+            StableId = "stable-ancient", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        });
+        Check(saved.Resolve(snap, 0, true, out recoveryKind) == newMonitor,
+            "multiple historical NotPresent ghosts in same container do not block recovery to the single active pin");
+
+        snap.NotPresentEndpoints.Clear();
+        Check(saved.Resolve(snap, 0, true, out recoveryKind) == newMonitor,
+            "purged original endpoint still recovers via persisted ContainerId + FormFactor + JackSubType");
+
+        // Safety guards: base container, Disabled/Unplugged original, FormFactor/JackSubType mismatches, ambiguity, unverified siblings, inactive StableId
+        var baseOld = new Endpoint {
+            Id = "base-old", Name = "Virtual", Flow = 0, State = 4,
+            StableId = "s-base-old", ContainerId = baseContainer, FormFactor = 1, JackSubType = "{DFF21CE1-F70F-11D0-B917-00A0C9223196}"
+        };
+        var baseNew = new Endpoint {
+            Id = "base-new", Name = "Virtual", Flow = 0, State = 1,
+            StableId = "s-base-new", ContainerId = baseContainer, FormFactor = 1, JackSubType = "{DFF21CE1-F70F-11D0-B917-00A0C9223196}"
+        };
+        var baseSnap = new AudioSnapshot { Endpoints = new List<Endpoint> { baseNew }, NotPresentEndpoints = new List<Endpoint> { baseOld } };
+        Check(EndpointTarget.For(baseOld).ContainerId == null &&
+            EndpointTarget.For(baseOld).Resolve(baseSnap, 0, true) == null &&
+            new EndpointTarget { EndpointId = baseOld.Id, ContainerId = baseContainer, FormFactor = 1, JackSubType = baseOld.JackSubType }.Resolve(baseSnap, 0, true) == null,
+            "base container endpoints never recover via container");
+
+        var disabledOrig = new Endpoint {
+            Id = oldMonitor.Id, Name = oldMonitor.Name, Flow = 0, State = 2,
+            ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        Check(EndpointTarget.For(disabledOrig).Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { disabledOrig, newMonitor } }, 0, true) == null,
+            "disabled pinned endpoint never rebinds to another endpoint in the same container");
+        disabledOrig.State = 8;
+        Check(EndpointTarget.For(disabledOrig).Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { disabledOrig, newMonitor } }, 0, true) == null,
+            "unplugged pinned endpoint never rebinds to another endpoint in the same container");
+
+        const string btContainer = "bdfba0d0-6af1-5219-adeb-c631cbb51f4c";
+        var btA2dp = new Endpoint {
+            Id = "bt-a2dp", Flow = 0, State = 4, StableId = "st-a2dp", ContainerId = btContainer,
+            FormFactor = 3, JackSubType = "{DFF21CE2-F70F-11D0-B917-00A0C9223196}"
+        };
+        var btHfp = new Endpoint {
+            Id = "bt-hfp", Flow = 0, State = 1, StableId = "st-hfp", ContainerId = btContainer,
+            FormFactor = 5, JackSubType = "{DFF21DE2-F70F-11D0-B917-00A0C9223196}"
+        };
+        Check(EndpointTarget.For(btA2dp).Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { btHfp }, NotPresentEndpoints = new List<Endpoint> { btA2dp } }, 0, true) == null,
+            "same container with different FormFactor (A2DP vs HFP) never cross-binds");
+
+        var btHfpSameForm = new Endpoint {
+            Id = "bt-hfp-same-ff", Flow = 0, State = 1, StableId = "st-hfp2", ContainerId = btContainer,
+            FormFactor = 3, JackSubType = "{DFF21DE2-F70F-11D0-B917-00A0C9223196}"
+        };
+        Check(EndpointTarget.For(btA2dp).Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { btHfpSameForm }, NotPresentEndpoints = new List<Endpoint> { btA2dp } }, 0, true) == null,
+            "same container and FormFactor with different JackSubType never cross-binds");
+
+        var dupDisabled = new Endpoint {
+            Id = "xv271u-disabled", Flow = 0, State = 2, StableId = "stable-dis",
+            ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        Check(saved.Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor, dupDisabled } }, 0, true) == null,
+            "two present matching endpoints in same container (Active + Disabled) decline as ambiguous");
+
+        var unverifiedSibling = new Endpoint {
+            Id = "xv271u-noform", Flow = 0, State = 1, ContainerId = monitorContainer, FormFactor = null, JackSubType = hdmiJack
+        };
+        Check(saved.Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor, unverifiedSibling } }, 0, true) == null,
+            "present sibling missing FormFactor declines recovery as unverified");
+
+        var unverifiedJackSibling = new Endpoint {
+            Id = "xv271u-nojack", Flow = 0, State = 1, ContainerId = monitorContainer, FormFactor = 9, JackSubType = null
+        };
+        Check(saved.Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor, unverifiedJackSibling } }, 0, true) == null,
+            "present sibling with same FormFactor missing JackSubType declines recovery as unverified");
+
+        var stableDisabled = new Endpoint {
+            Id = "xv271u-stable-dis", Flow = 0, State = 2, StableId = "stable-old",
+            ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        Check(saved.Resolve(new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor, stableDisabled } }, 0, true) == null,
+            "present non-active StableId match declines without falling through to container recovery");
+
+        // Serialization round-trip and EnrichTargets
+        EndpointTarget roundTripped = Json.Decode<EndpointTarget>(Json.Encode(saved));
+        Check(roundTripped.ContainerId == monitorContainer && roundTripped.FormFactor == 9 && roundTripped.JackSubType == hdmiJack,
+            "EndpointTarget JSON round-trip preserves ContainerId, FormFactor, and JackSubType");
+
+        var enrichCfg = new Settings {
+            Trigger = new TriggerSettings { Kind = TriggerKind.Hid, DeviceId = "hid-1" },
+            Connected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = newMonitor.Id, DisplayName = "Existing Name", StableId = "keep-me" },
+                Microphone = EndpointTarget.Keep()
+            },
+            Disconnected = new RouteTargets { Output = EndpointTarget.Keep(), Microphone = EndpointTarget.Keep() }
+        };
+        var enrichEndpoint = new Endpoint {
+            Id = newMonitor.Id, Name = "Different Name", Flow = 0, State = 1,
+            StableId = "overwrite-attempt", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        enrichCfg.EnrichTargets(new AudioSnapshot { Endpoints = new List<Endpoint> { enrichEndpoint } }, new AudioSnapshot());
+        Check(enrichCfg.Connected.Output.StableId == "keep-me" &&
+            enrichCfg.Connected.Output.DisplayName == "Existing Name" &&
+            enrichCfg.Connected.Output.ContainerId == monitorContainer &&
+            enrichCfg.Connected.Output.FormFactor == 9 &&
+            enrichCfg.Connected.Output.JackSubType == hdmiJack,
+            "Settings.EnrichTargets backfills missing identity metadata without overwriting existing fields");
+
+        // Diagnostics target descriptions
+        var diagSnap = new AudioSnapshot { Endpoints = new List<Endpoint> { newMonitor }, NotPresentEndpoints = new List<Endpoint> { oldMonitor } };
+        Check(DiagnosticReport.DescribeTarget(saved, diagSnap, 0) == "NotPresent(recoverableViaContainer)",
+            "diagnostic reports NotPresent(recoverableViaContainer)");
+        diagSnap.Endpoints.Add(dupDisabled);
+        Check(DiagnosticReport.DescribeTarget(saved, diagSnap, 0) == "NotPresent(ambiguousContainer=2)",
+            "diagnostic reports NotPresent(ambiguousContainer=2)");
+        diagSnap.Endpoints.Remove(dupDisabled);
+        diagSnap.Endpoints.Add(unverifiedSibling);
+        Check(DiagnosticReport.DescribeTarget(saved, diagSnap, 0) == "NotPresent(containerFeatureUnverified)",
+            "diagnostic reports NotPresent(containerFeatureUnverified)");
+        diagSnap.Endpoints.Clear();
+        Check(DiagnosticReport.DescribeTarget(saved, diagSnap, 0) == "NotPresent(stableMatches=0;containerMatches=0)",
+            "diagnostic reports NotPresent(stableMatches=0;containerMatches=0)");
+    }
+
+    static void ReliabilityTests()
+    {
+        // P0: HID silence reopen schedule & evidence
+        Check(HeadsetSensor.SilentReopenSeconds(0) == 15 &&
+            HeadsetSensor.SilentReopenSeconds(1) == 30 &&
+            HeadsetSensor.SilentReopenSeconds(2) == 60 &&
+            HeadsetSensor.SilentReopenSeconds(5) == 60,
+            "HID silence reopen backs off 15s -> 30s -> 60s");
+        Check(!HeadsetSensor.ShouldReopenForSilence(false, 0, 14.9, 0) &&
+            HeadsetSensor.ShouldReopenForSilence(false, 0, 15.0, 0) &&
+            !HeadsetSensor.ShouldReopenForSilence(false, 0, 29.9, 1) &&
+            HeadsetSensor.ShouldReopenForSilence(false, 0, 30.0, 1) &&
+            !HeadsetSensor.ShouldReopenForSilence(false, 0, 59.9, 2) &&
+            HeadsetSensor.ShouldReopenForSilence(false, 0, 60.0, 2),
+            "initial HID handshake silence triggers reopen on backoff boundaries");
+        Check(!HeadsetSensor.ShouldReopenForSilence(true, 45.0, 100.0, 0) &&
+            HeadsetSensor.ShouldReopenForSilence(true, 45.1, 100.0, 0),
+            "verified HID session triggers reopen strictly after 45 seconds of silence");
+        Check(HeadsetSensor.SilenceEvidence(false, 1, 5, 0).Contains("回包 0") &&
+            HeadsetSensor.SilenceEvidence(false, 2, 10, 3).Contains("回包 3") &&
+            HeadsetSensor.SilenceEvidence(true, 1, 8, 2).Contains("45 秒"),
+            "HID silence evidence clearly distinguishes zero-RX, non-matching RX, and 45s timeout");
+
+        // P1: SettingsReconciler metadata backfill and confirmed rebind persistence
+        const string headsetContainer = "3fe43476-4a18-5228-a330-5080306ae4ee";
+        const string monitorContainer = "0216b3a6-6f73-59bc-9926-e1899d39ce2f";
+        const string micContainer = "13c521cc-b33c-11f1-a349-806e6f6e6963";
+        const string hdmiJack = "{D1B9CC2A-F519-417F-91C9-55FA65481001}";
+        const string speakerJack = "{DFF21CE1-F70F-11D0-B917-00A0C9223196}";
+        const string micJack = "{DFF21BE1-F70F-11D0-B917-00A0C9223196}";
+
+        var oldHeadset = new Endpoint { Id = "ep-01", Name = "Razer Out", Flow = 0, State = 1, StableId = "st-01", ContainerId = headsetContainer, FormFactor = 1, JackSubType = speakerJack };
+        var newHeadset = new Endpoint { Id = "ep-12", Name = "Razer Out", Flow = 0, State = 1, StableId = "st-01", ContainerId = headsetContainer, FormFactor = 1, JackSubType = speakerJack };
+        var oldMonitor = new Endpoint { Id = "ep-03", Name = "XV271U M3", Flow = 0, State = 4, StableId = "st-03", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack };
+        var newMonitor = new Endpoint { Id = "ep-05", Name = "XV271U M3", Flow = 0, State = 1, StableId = "st-05", ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack };
+        var newHeadsetMic = new Endpoint { Id = "ep-61", Name = "Razer Mic", Flow = 1, State = 1, StableId = "st-02", ContainerId = headsetContainer, FormFactor = 4, JackSubType = micJack };
+        var newFallbackMic = new Endpoint { Id = "ep-65", Name = "DualSense Mic", Flow = 1, State = 1, StableId = "st-04", ContainerId = micContainer, FormFactor = 5, JackSubType = micJack };
+
+        var cfg = new Settings {
+            SchemaVersion = 3,
+            Trigger = new TriggerSettings { Kind = TriggerKind.Hid, DeviceId = "hid-1", ContainerId = headsetContainer, DisplayName = "Barracuda X" },
+            Connected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = "ep-01", DisplayName = "Razer Out", StableId = "st-01" },
+                Microphone = new EndpointTarget { EndpointId = "ep-02", DisplayName = "Razer Mic", StableId = "st-02" }
+            },
+            Disconnected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = "ep-03", DisplayName = "XV271U M3", StableId = "st-03" },
+                Microphone = new EndpointTarget { EndpointId = "ep-04", DisplayName = "DualSense Mic", StableId = "st-04" }
+            },
+            ReferenceTarget = new EndpointTarget { EndpointId = "ep-01", DisplayName = "Razer Out", StableId = "st-01" }
+        };
+
+        var reconciler = new SettingsReconciler();
+        var outSnap = new AudioSnapshot { Endpoints = new List<Endpoint> { oldHeadset, newMonitor }, NotPresentEndpoints = new List<Endpoint> { oldMonitor } };
+        var inSnap = new AudioSnapshot { Endpoints = new List<Endpoint> { newHeadsetMic, newFallbackMic } };
+        int nextMs;
+        string summary;
+        Check(!reconciler.Reconcile(cfg, outSnap, inSnap, true, 500, out nextMs, out summary),
+            "reconciler waits during startup settle");
+
+        // At t=1200: exact ep-01 gets metadata enriched immediately; ep-02/ep-03/ep-04 start 1500ms confirmation window
+        Check(reconciler.Reconcile(cfg, outSnap, inSnap, false, 1200, out nextMs, out summary) &&
+            summary.Contains("enriched metadata") &&
+            cfg.Connected.Output.ContainerId == headsetContainer &&
+            cfg.Disconnected.Output.ContainerId == monitorContainer &&
+            cfg.Disconnected.Output.EndpointId == "ep-03" &&
+            nextMs == SettingsReconciler.RebindConfirmMs,
+            "reconciler immediately backfills missing metadata while deferring EndpointId rebinds for confirmation");
+
+        // Now ep-01 also drifts to ep-12; at t=2699 none are confirmed yet
+        outSnap.Endpoints[0] = newHeadset;
+        Check(!reconciler.Reconcile(cfg, outSnap, inSnap, false, 2699, out nextMs, out summary) && nextMs == 1,
+            "reconciler does not persist EndpointId rebinds before full 1500ms window");
+
+        // At t=2700: ep-02, ep-03, ep-04 confirm and persist; ep-01/ReferenceTarget still need until 2699+1500=4199
+        Check(reconciler.Reconcile(cfg, outSnap, inSnap, false, 2700, out nextMs, out summary) &&
+            cfg.Disconnected.Output.EndpointId == "ep-05" &&
+            cfg.Disconnected.Output.StableId == "st-05" &&
+            cfg.MonitorEndpointId == "ep-05" &&
+            cfg.Connected.Microphone.EndpointId == "ep-61" &&
+            cfg.HeadsetMicrophoneId == "ep-61" &&
+            cfg.Disconnected.Microphone.EndpointId == "ep-65" &&
+            cfg.FallbackMicrophoneId == "ep-65" &&
+            summary.Contains("Disconnected.Output(Container)") &&
+            summary.Contains("Connected.Microphone(StableId)"),
+            "reconciler persists confirmed StableId and Container rebinds and syncs legacy IDs");
+
+        // At t=4199: ep-01 and ReferenceTarget confirm
+        Check(reconciler.Reconcile(cfg, outSnap, inSnap, false, 4199, out nextMs, out summary) &&
+            cfg.Connected.Output.EndpointId == "ep-12" &&
+            cfg.HeadsetEndpointId == "ep-12" &&
+            cfg.ReferenceTarget.EndpointId == "ep-12" &&
+            cfg.ReferenceEndpointId == "ep-12",
+            "reconciler persists confirmed Connected.Output and ReferenceTarget rebinds");
+
+        // Subsequent call is idempotent
+        Check(!reconciler.Reconcile(cfg, outSnap, inSnap, false, 5000, out nextMs, out summary) && nextMs == int.MaxValue,
+            "reconciler is idempotent once all targets are up to date");
+
+        // Pending AutomaticSetupPending never auto-persists
+        var pendingAuto = Settings.Fresh();
+        Check(!reconciler.Reconcile(pendingAuto, outSnap, inSnap, false, 6000, out nextMs, out summary),
+            "reconciler never auto-persists during initial AutomaticSetupPending");
+
+        // P2: AvailabilityGrace transient suppression
+        var grace = new AvailabilityGrace(2000);
+        int rem;
+        Check(!grace.ShouldSuppress(false, true, 1000, out rem) && rem == 0,
+            "availability grace is inactive when target is available");
+        Check(grace.ShouldSuppress(true, true, 1000, out rem) && rem == 2000,
+            "availability grace suppresses first transient drop for 2000ms");
+        Check(grace.ShouldSuppress(true, true, 2500, out rem) && rem == 500,
+            "availability grace tracks remaining suppression window");
+        Check(!grace.ShouldSuppress(true, true, 3000, out rem) && rem == 0,
+            "availability grace surfaces error once 2000ms expires");
+        Check(!grace.ShouldSuppress(false, true, 3200, out rem),
+            "availability grace resets when device returns");
+        Check(grace.ShouldSuppress(true, true, 4000, out rem) && rem == 2000,
+            "availability grace gives a fresh window on a later transient drop");
+        Check(!grace.ShouldSuppress(true, false, 4100, out rem) && rem == 0,
+            "manual mode bypasses availability grace immediately");
+    }
+
     static void DiagnosticTests()
     {
         Exception caught = null;
@@ -415,7 +694,8 @@ class SwitchTests
                 new Endpoint { Id = epId, Name = "扬声器 (Razer Barracuda X 2.4)", State = 1, Flow = 0, StableId = stableId, ContainerId = containerId, Transport = "USB", FormFactor = 5 },
                 new Endpoint { Id = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}", Name = "旧未关联设备", State = 4, Flow = 0, ContainerId = "00000000-0000-0000-ffff-ffffffffffff" }
             },
-            CaptureEndpoints = new Endpoint[0]
+            CaptureEndpoints = new Endpoint[0],
+            HidTxQueries = 12, HidRxReports = 4, HidReopens = 1, HidLastRxUtc = "2026-12-08T22:00:00Z"
         };
         string[] logs = {
             "2026-12-01T18:00:00Z Automatic | Connected | " + epId + " | HID " + hidPath,
@@ -437,8 +717,24 @@ class SwitchTests
             report.Contains("STABLE-01") &&
             report.Contains("<USER_PROFILE>") &&
             report.Contains("<BT-AEP>") &&
+            report.Contains("HID 通信统计: TxQueries=12, RxReports=4, Reopens=1, LastRxUtc=2026-12-08T22:00:00Z") &&
             report.Contains("已省略 1 个未关联配置的 NotPresent 历史端点"),
-            "diagnostic report keeps device names, VID/PID, consistent correlation tokens, and omits unrelated NotPresent endpoints");
+            "diagnostic report keeps device names, VID/PID, consistent correlation tokens, HID stats, and omits unrelated NotPresent endpoints");
+
+        var targetContainerGuid = "99887766-5544-3322-1100-aabbccddeeff";
+        var containerRedactionSettings = new Settings {
+            SchemaVersion = 3,
+            Trigger = new TriggerSettings { Kind = TriggerKind.Automatic, DisplayName = "自动识别耳机" },
+            Connected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = epId, DisplayName = "Test", ContainerId = targetContainerGuid, FormFactor = 9 },
+                Microphone = EndpointTarget.Keep()
+            },
+            Disconnected = new RouteTargets { Output = EndpointTarget.Keep(), Microphone = EndpointTarget.Keep() }
+        };
+        string redactedContainerReport = DiagnosticReport.Build(new SwitchStatus { Endpoints = new Endpoint[0], CaptureEndpoints = new Endpoint[0] },
+            containerRedactionSettings, new string[0], false, "Windows 11 Test", "alice99", "MYWORKSTATION");
+        Check(!redactedContainerReport.Contains(targetContainerGuid) && redactedContainerReport.Contains("Container=CONTAINER-01"),
+            "diagnostic report redacts EndpointTarget.ContainerId consistently");
 
         string tempLog = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AudioFollow-logtest-" + Guid.NewGuid().ToString("N") + ".log");
         try

@@ -83,20 +83,48 @@ namespace AudioFollow
             {
                 if (original.Active) return "Active";
                 if (original.State != 4) return StateName(original.State);
-                return "NotPresent(" + DescribeStableMatches(target, snapshot, flow) + ")";
+                return "NotPresent(" + DescribeRecovery(target, original, snapshot, flow) + ")";
             }
-            return "Missing(" + DescribeStableMatches(target, snapshot, flow) + ")";
+            return "Missing(" + DescribeRecovery(target, null, snapshot, flow) + ")";
         }
 
-        static string DescribeStableMatches(EndpointTarget target, AudioSnapshot snapshot, int flow)
+        static string DescribeRecovery(EndpointTarget target, Endpoint original, AudioSnapshot snapshot, int flow)
         {
-            if (string.IsNullOrEmpty(target.StableId)) return "noStableId";
-            Endpoint[] matches = snapshot.AllEndpoints.Where(e =>
-                e.Flow == flow && !DeviceIdentity.Same(e.Id, target.EndpointId) &&
-                string.Equals(e.StableId, target.StableId, StringComparison.Ordinal)).ToArray();
-            if (matches.Length == 0) return "stableMatches=0";
-            if (matches.Length > 1) return "ambiguousStableId=" + matches.Length;
-            return matches[0].Active ? "recoverableViaStableId" : "stableMatch=" + StateName(matches[0].State);
+            string stableId = target.EffectiveStableId(original);
+            if (!string.IsNullOrEmpty(stableId))
+            {
+                Endpoint[] stableMatches = snapshot.AllEndpoints.Where(e =>
+                    e.Flow == flow && e.State != 4 && !DeviceIdentity.Same(e.Id, target.EndpointId) &&
+                    string.Equals(e.StableId, stableId, StringComparison.Ordinal)).ToArray();
+                if (stableMatches.Length > 1) return "ambiguousStableId=" + stableMatches.Length;
+                if (stableMatches.Length == 1)
+                    return stableMatches[0].Active ? "recoverableViaStableId" : "stableMatch=" + StateName(stableMatches[0].State);
+            }
+
+            string stablePrefix = string.IsNullOrEmpty(stableId) ? "noStableId" : "stableMatches=0";
+            string containerId = target.EffectiveContainerId(original);
+            uint? formFactor = target.EffectiveFormFactor(original);
+            string jackSubType = target.EffectiveJackSubType(original);
+            if (!DeviceIdentity.ValidContainer(containerId) || !formFactor.HasValue)
+                return stablePrefix;
+
+            Endpoint[] containerPresent = snapshot.AllEndpoints.Where(e =>
+                e.Flow == flow && e.State != 4 && !DeviceIdentity.Same(e.Id, target.EndpointId) &&
+                DeviceIdentity.Same(e.ContainerId, containerId)).ToArray();
+            if (containerPresent.Length == 0) return stablePrefix + ";containerMatches=0";
+            if (containerPresent.Any(e => !e.FormFactor.HasValue)) return "containerFeatureUnverified";
+
+            Endpoint[] sameForm = containerPresent.Where(e => e.FormFactor == formFactor).ToArray();
+            if (sameForm.Length == 0) return stablePrefix + ";containerMatches=0";
+            if (!string.IsNullOrEmpty(jackSubType) && sameForm.Any(e => string.IsNullOrEmpty(e.JackSubType)))
+                return "containerFeatureUnverified";
+
+            Endpoint[] matches = string.IsNullOrEmpty(jackSubType)
+                ? sameForm
+                : sameForm.Where(e => DeviceIdentity.Same(e.JackSubType, jackSubType)).ToArray();
+            if (matches.Length == 0) return stablePrefix + ";containerMatches=0";
+            if (matches.Length > 1) return "ambiguousContainer=" + matches.Length;
+            return matches[0].Active ? "recoverableViaContainer" : "containerMatch=" + StateName(matches[0].State);
         }
 
         public static string[] ReadRecentLogs(int maxLines = MaxLogLines)
@@ -189,6 +217,14 @@ namespace AudioFollow
             sb.AppendLine("- 全局快捷键: Toggle=" + current.HotkeyToggleRegistered + ", Auto=" + current.HotkeyAutomaticRegistered);
             sb.AppendLine("- 工作计数: Iterations=" + current.WorkerIterations + ", AudioReads=" + current.AudioReads +
                 ", StatusWrites=" + current.StatusWrites + ", DetectorGen=" + current.DetectorGeneration);
+            if ((current.Trigger != null && current.Trigger.Kind == TriggerKind.Hid) ||
+                current.HidTxQueries > 0 || current.HidRxReports > 0 || current.HidReopens > 0)
+            {
+                sb.AppendLine("- HID 通信统计: TxQueries=" + current.HidTxQueries +
+                    ", RxReports=" + current.HidRxReports +
+                    ", Reopens=" + current.HidReopens +
+                    ", LastRxUtc=" + (string.IsNullOrEmpty(current.HidLastRxUtc) ? "(无)" : current.HidLastRxUtc));
+            }
             sb.AppendLine();
 
             sb.AppendLine("## 已保存配置与目标解析");
@@ -233,8 +269,9 @@ namespace AudioFollow
             sb.AppendLine("## 音频端点列表");
             HashSet<string> referencedIds = CollectReferencedIds(config);
             HashSet<string> referencedStables = CollectReferencedStables(config);
-            AppendEndpoints(sb, "播放端点", playback.AllEndpoints, referencedIds, referencedStables, sanitizer);
-            AppendEndpoints(sb, "麦克风端点", capture.AllEndpoints, referencedIds, referencedStables, sanitizer);
+            HashSet<string> referencedContainers = CollectReferencedContainers(config, playback.AllEndpoints.Concat(capture.AllEndpoints), referencedIds);
+            AppendEndpoints(sb, "播放端点", playback.AllEndpoints, referencedIds, referencedStables, referencedContainers, sanitizer);
+            AppendEndpoints(sb, "麦克风端点", capture.AllEndpoints, referencedIds, referencedStables, referencedContainers, sanitizer);
             sb.AppendLine();
 
             string[] recent = logLines ?? new string[0];
@@ -303,6 +340,8 @@ namespace AudioFollow
             sb.AppendLine("- " + label + ": " + sanitizer.Scrub(string.IsNullOrEmpty(target.DisplayName) ? "(无名称)" : target.DisplayName) +
                 " | Id=" + sanitizer.Endpoint(target.EndpointId) +
                 (string.IsNullOrEmpty(target.StableId) ? "" : " | Stable=" + sanitizer.Stable(target.StableId)) +
+                (DeviceIdentity.ValidContainer(target.ContainerId) ? " | Container=" + sanitizer.Container(target.ContainerId) : "") +
+                (target.FormFactor.HasValue ? " | Form=" + target.FormFactor.Value : "") +
                 " | Status=" + status);
         }
 
@@ -320,7 +359,7 @@ namespace AudioFollow
         }
 
         static void AppendEndpoints(StringBuilder sb, string heading, IEnumerable<Endpoint> source,
-            HashSet<string> referencedIds, HashSet<string> referencedStables, Sanitizer sanitizer)
+            HashSet<string> referencedIds, HashSet<string> referencedStables, HashSet<string> referencedContainers, Sanitizer sanitizer)
         {
             Endpoint[] endpoints = source == null ? new Endpoint[0] : source.ToArray();
             int active = endpoints.Count(e => e.State == 1);
@@ -333,7 +372,8 @@ namespace AudioFollow
             var shown = endpoints.Where(e =>
                 e.State != 4 ||
                 referencedIds.Contains(e.Id ?? "") ||
-                (!string.IsNullOrEmpty(e.StableId) && referencedStables.Contains(e.StableId)))
+                (!string.IsNullOrEmpty(e.StableId) && referencedStables.Contains(e.StableId)) ||
+                (DeviceIdentity.ValidContainer(e.ContainerId) && referencedContainers.Contains(e.ContainerId.Trim().Trim('{', '}'))))
                 .OrderBy(e => e.State == 1 ? 0 : e.State == 8 ? 1 : e.State == 2 ? 2 : 3)
                 .ThenBy(e => e.Name)
                 .ToArray();
@@ -370,6 +410,22 @@ namespace AudioFollow
             if (config.Connected != null) { add(config.Connected.Output); add(config.Connected.Microphone); }
             if (config.Disconnected != null) { add(config.Disconnected.Output); add(config.Disconnected.Microphone); }
             add(config.ReferenceTarget);
+            return set;
+        }
+
+        static HashSet<string> CollectReferencedContainers(Settings config, IEnumerable<Endpoint> endpoints, HashSet<string> referencedIds)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> addContainer = value => {
+                if (DeviceIdentity.ValidContainer(value)) set.Add(value.Trim().Trim('{', '}'));
+            };
+            Action<EndpointTarget> addTarget = t => { if (t != null) addContainer(t.ContainerId); };
+            if (config.Connected != null) { addTarget(config.Connected.Output); addTarget(config.Connected.Microphone); }
+            if (config.Disconnected != null) { addTarget(config.Disconnected.Output); addTarget(config.Disconnected.Microphone); }
+            addTarget(config.ReferenceTarget);
+            if (endpoints != null)
+                foreach (Endpoint e in endpoints)
+                    if (e != null && referencedIds.Contains(e.Id ?? "")) addContainer(e.ContainerId);
             return set;
         }
 
@@ -429,6 +485,7 @@ namespace AudioFollow
                 if (target == null) return;
                 Endpoint(target.EndpointId);
                 Stable(target.StableId);
+                Container(target.ContainerId);
             }
 
             void RegisterEndpoints(Endpoint[] list)

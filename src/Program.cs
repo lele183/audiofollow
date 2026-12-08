@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("AudioFollow - Voice and playback routing")]
 [assembly: System.Reflection.AssemblyDescription("Automatic playback and microphone routing for Windows 11")]
 [assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.3")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0-preview.4")]
 [assembly: System.Runtime.InteropServices.ComVisible(false)]
 
 namespace AudioFollow
@@ -56,7 +56,7 @@ namespace AudioFollow
                     }
                     try
                     {
-                        AppFiles.Log("START version=1.3.0-preview.3; process=" + Process.GetCurrentProcess().Id);
+                        AppFiles.Log("START version=1.3.0-preview.4; process=" + Process.GetCurrentProcess().Id);
                         Application.EnableVisualStyles();
                         Application.SetCompatibleTextRenderingDefault(false);
                         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -231,11 +231,11 @@ namespace AudioFollow
             {
                 AudioSnapshot before = audio.Read();
                 AudioSnapshot captureBefore = microphones.Read();
-                Settings settings = Settings.Load();
-                Endpoint headset = settings.Resolve(before, "headset"), monitor = settings.Resolve(before, "monitor");
-                Endpoint headsetMicrophone = settings.ResolveMicrophone(captureBefore, true);
-                Endpoint fallbackMicrophone = settings.ResolveMicrophone(captureBefore, false);
-                settings = settings.Upgrade(before, captureBefore);
+                Settings settings = Settings.Load().Upgrade(before, captureBefore);
+                settings.EnrichTargets(before, captureBefore);
+                Endpoint headset = settings.Resolve(before, "headset", true), monitor = settings.Resolve(before, "monitor", true);
+                Endpoint headsetMicrophone = settings.ResolveMicrophone(captureBefore, true, true);
+                Endpoint fallbackMicrophone = settings.ResolveMicrophone(captureBefore, false, true);
                 if ((headset == null && !settings.Connected.Output.KeepCurrent) || (monitor == null && !settings.Disconnected.Output.KeepCurrent))
                     throw new InvalidOperationException("Selected target outputs must be active for the routing test.");
                 if (settings.SwitchMicrophone && ((headsetMicrophone == null && !settings.Connected.Microphone.KeepCurrent) ||

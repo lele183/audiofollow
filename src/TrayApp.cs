@@ -54,6 +54,7 @@ namespace AudioFollow
         readonly Ipc ipc;
         SettingsForm form;
         Settings settings;
+        Settings pendingPersistedSettings;
         readonly ToolStripMenuItem auto, headset, monitor, pause;
 
         public TrayApp(bool background)
@@ -78,8 +79,9 @@ namespace AudioFollow
             hotkeys = new HotkeyWindow(engine, ShowSettings);
             ipc = new Ipc(HandleCommand);
             engine.StatusChanged += ScheduleUpdate;
+            engine.SettingsUpdated += ScheduleSettingsSync;
             UpdateStatus();
-            AppFiles.Log("START version=1.3.0-preview.3; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
+            AppFiles.Log("START version=1.3.0-preview.4; toggleHotkey=" + hotkeys.ToggleRegistered + "; autoHotkey=" + hotkeys.AutoRegistered);
             if (!background || settings.AutomaticSetupPending) ShowSettings();
         }
 
@@ -88,6 +90,21 @@ namespace AudioFollow
             if (System.Threading.Interlocked.Exchange(ref updatePending, 1) != 0) return;
             try { dispatcher.BeginInvoke((Action)UpdateStatus); }
             catch (InvalidOperationException) { System.Threading.Interlocked.Exchange(ref updatePending, 0); }
+        }
+
+        void ScheduleSettingsSync(Settings updated)
+        {
+            System.Threading.Interlocked.Exchange(ref pendingPersistedSettings, updated);
+            try { dispatcher.BeginInvoke((Action)ApplyPersistedSettings); }
+            catch (InvalidOperationException) { }
+        }
+
+        void ApplyPersistedSettings()
+        {
+            Settings updated = System.Threading.Interlocked.Exchange(ref pendingPersistedSettings, null);
+            if (updated == null || exiting) return;
+            settings = updated;
+            if (form != null && !form.IsDisposed) form.SyncPersistedSettings(updated);
         }
 
         void UpdateStatus()
@@ -140,6 +157,7 @@ namespace AudioFollow
         {
             exiting = true;
             engine.StatusChanged -= ScheduleUpdate;
+            engine.SettingsUpdated -= ScheduleSettingsSync;
             if (form != null) { form.AllowClose = true; form.Close(); form.Dispose(); }
             ipc.Dispose(); hotkeys.Dispose(); engine.Dispose();
             tray.Visible = false; tray.Dispose(); dispatcher.Dispose();

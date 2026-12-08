@@ -7,7 +7,7 @@ namespace AudioFollow
 {
     public sealed class Endpoint
     {
-        public string Id, Name, Diagnostic, ContainerId, InstanceId, Transport, TransportInstanceId, StableId;
+        public string Id, Name, Diagnostic, ContainerId, InstanceId, Transport, TransportInstanceId, StableId, JackSubType;
         public int Flow;
         public uint State;
         public uint? FormFactor;
@@ -37,6 +37,7 @@ namespace AudioFollow
         static readonly PropertyKey InstanceIdKey = new PropertyKey(new Guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 256);
         static readonly Guid AudioEndpointFormat = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e");
         static readonly PropertyKey FormFactorKey = new PropertyKey(AudioEndpointFormat, 0);
+        static readonly PropertyKey JackSubTypeKey = new PropertyKey(AudioEndpointFormat, 8);
         static readonly PropertyKey StableIdKey = new PropertyKey(AudioEndpointFormat, 12);
         const ushort VtUi4 = 19, VtLpWstr = 31, VtClsid = 72;
 
@@ -93,6 +94,7 @@ namespace AudioFollow
                             endpoint.ContainerId = (string)ReadProperty(properties, ContainerIdKey, VtClsid);
                             endpoint.InstanceId = (string)ReadProperty(properties, InstanceIdKey, VtLpWstr);
                             endpoint.FormFactor = (uint?)ReadProperty(properties, FormFactorKey, VtUi4);
+                            endpoint.JackSubType = (string)ReadProperty(properties, JackSubTypeKey, VtLpWstr);
                             endpoint.StableId = (string)ReadProperty(properties, StableIdKey, VtLpWstr);
                         }
                         if (state == 4) result.NotPresentEndpoints.Add(endpoint);

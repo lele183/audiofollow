@@ -25,7 +25,7 @@ namespace AudioFollow
     public sealed class SwitchStatus
     {
         public int ProcessId;
-        public string Version = "1.3.0-preview.3";
+        public string Version = "1.3.0-preview.4";
         public string UpdatedUtc, Mode, Link, Evidence, RawFrame, Message, Error;
         public TriggerSettings Trigger;
         public string StableLink, ObservedUtc;
@@ -42,6 +42,28 @@ namespace AudioFollow
         public Endpoint[] CaptureEndpoints;
         public bool HotkeyToggleRegistered, HotkeyAutomaticRegistered;
         public long WorkerIterations, AudioReads, StatusWrites;
+        public long HidTxQueries, HidRxReports;
+        public int HidReopens;
+        public string HidLastRxUtc;
+    }
+
+    internal sealed class AvailabilityGrace
+    {
+        public const int DefaultMs = 2000;
+        readonly int graceMs;
+        long? since;
+        public AvailabilityGrace(int graceMs = DefaultMs) { this.graceMs = graceMs; }
+        public void Reset() { since = null; }
+        public bool ShouldSuppress(bool unavailable, bool allowGrace, long now, out int remainingMs)
+        {
+            remainingMs = 0;
+            if (!unavailable || !allowGrace) { since = null; return false; }
+            if (!since.HasValue) since = now;
+            long elapsed = now - since.Value;
+            if (elapsed >= graceMs) return false;
+            remainingMs = (int)Math.Max(1, graceMs - elapsed);
+            return true;
+        }
     }
 
     public sealed class SwitchEngine : IDisposable
@@ -54,26 +76,37 @@ namespace AudioFollow
         TriggerSession session;
         volatile bool stopping;
         volatile SwitchStatus status = new SwitchStatus { Message = "正在查询耳机连接状态…", Mode = "Automatic", Link = "Unknown" };
-        bool reconnect, resettle, configured;
+        bool reconnect, resettle, configured, allowAutoPersist;
         bool hotkeyToggle, hotkeyAutomatic;
         volatile bool firstStatusWritten;
         string lastLog;
         int audioDirty = 1, captureDirty = 1;
         readonly int processId = Process.GetCurrentProcess().Id;
         public event Action StatusChanged;
+        public event Action<Settings> SettingsUpdated;
 
         public SwitchStatus Status { get { return status; } }
 
         public SwitchEngine(Settings settings)
         {
             this.settings = settings.Copy();
+            allowAutoPersist = settings.Trigger != null && settings.Connected != null && settings.Disconnected != null &&
+                !settings.AutomaticSetupPending && System.IO.File.Exists(AppFiles.SettingsFile);
             worker = new Thread(Run) { IsBackground = true, Name = "AudioFollow audio monitor" };
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start();
         }
 
         public void SetMode(SwitchMode value) { Enqueue(delegate { mode = value; }); }
-        public void Configure(Settings value) { var copy = value.Copy(); Enqueue(delegate { settings = copy; reconnect = configured = true; }); }
+        public void Configure(Settings value)
+        {
+            var copy = value.Copy();
+            Enqueue(delegate {
+                settings = copy;
+                allowAutoPersist = !copy.AutomaticSetupPending && System.IO.File.Exists(AppFiles.SettingsFile);
+                reconnect = configured = true;
+            });
+        }
         public void Reconnect() { Enqueue(delegate { reconnect = true; }); }
         public void Resume() { Enqueue(delegate { reconnect = resettle = true; }); }
         public void SetHotkeys(bool toggle, bool automatic)
@@ -92,7 +125,7 @@ namespace AudioFollow
         void Run()
         {
             var clock = Stopwatch.StartNew();
-            long nextRead = 0, nextCaptureRead = 0, nextWrite = 0, nextSwitch = 0, nextMicrophoneSwitch = 0;
+            long nextRead = 0, nextCaptureRead = 0, nextWrite = 0, nextSwitch = 0, nextMicrophoneSwitch = 0, nextPersistAttempt = 0;
             const int deviceSettleMs = 1200;
             long settleUntil = deviceSettleMs;
             long iterations = 0, audioReads = 0, statusWrites = 0;
@@ -101,6 +134,10 @@ namespace AudioFollow
             AudioSnapshot capture = null;
             string lastSpeakerSuggestion = null;
             string error = null, message = null, outputSwitchError = null, inputSwitchError = null, inputReadError = null, lastInputReadKey = null;
+            var reconciler = new SettingsReconciler();
+            var outputGrace = new AvailabilityGrace();
+            var micGrace = new AvailabilityGrace();
+            int reconcileCheckMs = int.MaxValue, outputGraceWaitMs = 0, micGraceWaitMs = 0;
             using (session = new TriggerSession(delegate(TriggerSettings value) {
                 return TriggerCatalog.Create(value, delegate { if (!stopping) wake.Set(); });
             }))
@@ -121,7 +158,13 @@ namespace AudioFollow
                             iterations++;
                             if (Interlocked.Exchange(ref audioDirty, 0) != 0 || requested) nextRead = 0;
                             if (Interlocked.Exchange(ref captureDirty, 0) != 0 || requested) nextCaptureRead = 0;
-                            if (requested) { outputSwitchError = inputSwitchError = null; nextSwitch = nextMicrophoneSwitch = 0; }
+                            if (requested)
+                            {
+                                outputSwitchError = inputSwitchError = null;
+                                nextSwitch = nextMicrophoneSwitch = 0;
+                                outputGrace.Reset();
+                                micGrace.Reset();
+                            }
                             if (reconnect) nextRead = nextCaptureRead = 0;
                             Action devicesChanged = delegate { Interlocked.Exchange(ref audioDirty, 1); wake.Set(); };
                             if (core == null) core = new AudioCore(devicesChanged);
@@ -165,14 +208,40 @@ namespace AudioFollow
                             {
                                 settings.Validate();
                                 automaticRouting = new AutomaticHeadsetRouting();
+                                reconciler.Reset();
+                                nextPersistAttempt = 0;
                                 configured = false;
                             }
-                            Endpoint preferred = settings.Resolve(audio, "headset", !settling);
+                            reconcileCheckMs = int.MaxValue;
+                            if (allowAutoPersist && now >= nextPersistAttempt)
+                            {
+                                string reconcileSummary;
+                                if (reconciler.Reconcile(settings, audio, capture, settling, now, out reconcileCheckMs, out reconcileSummary))
+                                {
+                                    try
+                                    {
+                                        settings.Save();
+                                        AppFiles.Log("SETTINGS auto-saved: " + reconcileSummary);
+                                        NotifySettingsUpdated(settings.Copy());
+                                    }
+                                    catch (Exception persistEx)
+                                    {
+                                        AppFiles.Log("SETTINGS auto-save skipped: " + persistEx.Message);
+                                        nextPersistAttempt = now + 30000;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                settings.EnrichTargets(audio, capture);
+                            }
+                            string headsetRecovery, monitorRecovery, referenceRecovery, headsetMicRecovery, fallbackMicRecovery;
+                            Endpoint preferred = settings.Resolve(audio, "headset", !settling, out headsetRecovery);
                             Endpoint headset = preferred;
-                            Endpoint monitor = settings.Resolve(audio, "monitor", !settling);
-                            Endpoint reference = settings.Resolve(audio, "reference", !settling);
-                            Endpoint headsetMicrophone = settings.ResolveMicrophone(capture, true, !settling);
-                            Endpoint fallbackMicrophone = settings.ResolveMicrophone(capture, false, !settling);
+                            Endpoint monitor = settings.Resolve(audio, "monitor", !settling, out monitorRecovery);
+                            Endpoint reference = settings.Resolve(audio, "reference", !settling, out referenceRecovery);
+                            Endpoint headsetMicrophone = settings.ResolveMicrophone(capture, true, !settling, out headsetMicRecovery);
+                            Endpoint fallbackMicrophone = settings.ResolveMicrophone(capture, false, !settling, out fallbackMicRecovery);
                             Endpoint suggestedHeadset = null, suggestedSpeaker = null;
                             TriggerReading link;
                             LinkState stableLink;
@@ -233,9 +302,8 @@ namespace AudioFollow
                             message = settings.AutomaticSetupPending ? "在设置里保存后，声随会自动切换耳机" : waitingForSaved ? "正在等已保存的设备连上" : route == Route.None
                                 ? (mode == SwitchMode.Paused ? "已暂停自动切换" : "正在确认触发状态，保留当前设备")
                                 : route == Route.Headset ? "使用连接时设备组" : "使用断开时设备组";
-                            error = null;
-                            if (targets != null && !targets.Output.KeepCurrent && desired == null && !waitingForSaved)
-                                error = "指定的声音输出不可用，已保留当前输出。请检查或重新选择。";
+                            bool outputUnavailable = targets != null && !targets.Output.KeepCurrent && desired == null && !waitingForSaved;
+                            error = outputUnavailable ? "指定的声音输出不可用，已保留当前输出。请检查或重新选择。" : null;
                             if (desired == null || audio.Defaults.All(id => id == desired.Id)) outputSwitchError = null;
                             if (desired != null && audio.Defaults.Any(id => id != desired.Id))
                             {
@@ -248,13 +316,22 @@ namespace AudioFollow
                                 }
                                 error = outputSwitchError;
                             }
+                            bool transientOutput = outputUnavailable || (outputSwitchError != null && outputSwitchError.IndexOf("not active", StringComparison.OrdinalIgnoreCase) >= 0);
+                            outputGraceWaitMs = 0;
+                            if (outputGrace.ShouldSuppress(transientOutput, mode == SwitchMode.Automatic && !settling, now, out outputGraceWaitMs))
+                            {
+                                error = null;
+                                if (outputSwitchError != null) nextRead = Math.Min(nextRead, now + 400);
+                            }
                             string microphoneError = inputReadError;
                             Endpoint desiredMicrophone = route == Route.Headset ? headsetMicrophone : route == Route.Monitor ? fallbackMicrophone : null;
                             if (!settings.SwitchMicrophone || route == Route.None || desiredMicrophone == null ||
                                 capture.Defaults.All(id => id == desiredMicrophone.Id)) inputSwitchError = null;
+                            bool micUnavailable = false;
                             if (settings.SwitchMicrophone && targets != null && !targets.Microphone.KeepCurrent && inputReadError == null)
                             {
-                                if (desiredMicrophone == null && !settling && !(discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred))
+                                micUnavailable = desiredMicrophone == null && !settling && !(discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred);
+                                if (micUnavailable)
                                     microphoneError = "目标麦克风不可用，已保留当前输入。请在设备设置中选择。";
                                 if (desiredMicrophone != null && capture.Defaults.Any(id => id != desiredMicrophone.Id))
                                 {
@@ -267,6 +344,14 @@ namespace AudioFollow
                                     microphoneError = inputSwitchError;
                                 }
                             }
+                            bool transientMic = micUnavailable || (inputSwitchError != null && inputSwitchError.IndexOf("not active", StringComparison.OrdinalIgnoreCase) >= 0);
+                            micGraceWaitMs = 0;
+                            if (inputReadError == null && micGrace.ShouldSuppress(transientMic, mode == SwitchMode.Automatic && !settling, now, out micGraceWaitMs))
+                            {
+                                microphoneError = null;
+                                if (inputSwitchError != null) nextCaptureRead = Math.Min(nextCaptureRead, now + 400);
+                            }
+                            HidTriggerDetector hid = session.HidDetector;
                             status = new SwitchStatus {
                                 ProcessId = processId, UpdatedUtc = DateTime.UtcNow.ToString("o"),
                                 Mode = mode.ToString(), Link = link.State.ToString(), Evidence = link.Reason,
@@ -289,13 +374,15 @@ namespace AudioFollow
                                 Endpoints = audio.AllEndpoints.ToArray(),
                                 CaptureEndpoints = capture.AllEndpoints.ToArray(),
                                 HotkeyToggleRegistered = hotkeyToggle, HotkeyAutomaticRegistered = hotkeyAutomatic,
-                                WorkerIterations = iterations, AudioReads = audioReads, StatusWrites = statusWrites
+                                WorkerIterations = iterations, AudioReads = audioReads, StatusWrites = statusWrites,
+                                HidTxQueries = hid == null ? 0 : hid.TxQueries,
+                                HidRxReports = hid == null ? 0 : hid.RxReports,
+                                HidReopens = hid == null ? 0 : hid.ReopenCount,
+                                HidLastRxUtc = hid == null || !hid.LastRxUtc.HasValue ? null : hid.LastRxUtc.Value.ToString("o")
                             };
-                            string outputDiag = targets != null && !targets.Output.KeepCurrent && desired == null && !waitingForSaved
+                            string outputDiag = outputUnavailable && error != null
                                 ? DiagnosticReport.DescribeTarget(targets.Output, audio, 0) : null;
-                            string micDiag = settings.SwitchMicrophone && targets != null && !targets.Microphone.KeepCurrent &&
-                                inputReadError == null && desiredMicrophone == null && !settling &&
-                                !(discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred)
+                            string micDiag = micUnavailable && microphoneError != null
                                 ? DiagnosticReport.DescribeTarget(targets.Microphone, capture, 1) : null;
                             string entry = mode + " | " + link.State + " | " + message + " | " +
                                 string.Join(", ", audio.Defaults) + " | input=" + string.Join(", ", capture.Defaults) +
@@ -303,7 +390,16 @@ namespace AudioFollow
                             bool changed = entry != lastLog;
                             if (changed)
                             {
+                                bool autoFallbackMic = discover && mode == SwitchMode.Automatic && route == Route.Headset && headset != preferred;
+                                string outputRecovery = targets != null && !targets.Output.KeepCurrent && desired != null
+                                    ? (route == Route.Headset ? (preferred != null && headset != null && DeviceIdentity.Same(headset.Id, preferred.Id) ? headsetRecovery : null) : route == Route.Monitor ? monitorRecovery : null)
+                                    : null;
+                                string micRecovery = settings.SwitchMicrophone && targets != null && !targets.Microphone.KeepCurrent && desiredMicrophone != null
+                                    ? (route == Route.Headset ? (autoFallbackMic ? null : headsetMicRecovery) : route == Route.Monitor ? fallbackMicRecovery : null)
+                                    : null;
                                 string detail = link.Reason ?? "";
+                                if (outputRecovery != null) detail += (detail.Length > 0 ? "; " : "") + "outputRecoveredVia=" + outputRecovery;
+                                if (micRecovery != null) detail += (detail.Length > 0 ? "; " : "") + "micRecoveredVia=" + micRecovery;
                                 if (outputDiag != null) detail += (detail.Length > 0 ? "; " : "") + "outputTarget=" + outputDiag;
                                 if (micDiag != null) detail += (detail.Length > 0 ? "; " : "") + "micTarget=" + micDiag;
                                 AppFiles.Log(entry + " | " + detail);
@@ -311,7 +407,7 @@ namespace AudioFollow
                             }
                             string uiKey = entry + "|" + link.Reason + "|" + stableLink + "|" + link.DeviceId + "|" + settings.Trigger.DeviceId + "|" + hotkeyToggle + "|" + hotkeyAutomatic + "|" +
                                 (suggestedHeadset == null ? "" : suggestedHeadset.Id) + "|" + (suggestedSpeaker == null ? "" : suggestedSpeaker.Id) + "|" +
-                                string.Join("|", audio.AllEndpoints.Concat(capture.AllEndpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name + ":" + e.StableId));
+                                string.Join("|", audio.AllEndpoints.Concat(capture.AllEndpoints).Select(e => e.Id + ":" + e.State + ":" + e.Name + ":" + e.StableId + ":" + e.ContainerId + ":" + e.FormFactor + ":" + e.JackSubType));
                             if (uiKey != lastUiKey) { lastUiKey = uiKey; NotifyStatus(); }
                             if (now >= nextWrite || changed || requested)
                             {
@@ -347,6 +443,9 @@ namespace AudioFollow
                         WaitHandle ready = automaticMonitor == null ? session.Ready : automaticMonitor.Ready;
                         int wait = session.NextCheckMs(clock.ElapsedMilliseconds);
                         if (automaticMonitor != null) wait = Math.Min(wait, 500);
+                        if (reconcileCheckMs < wait) wait = reconcileCheckMs;
+                        if (outputGraceWaitMs > 0 && outputGraceWaitMs < wait) wait = outputGraceWaitMs;
+                        if (micGraceWaitMs > 0 && micGraceWaitMs < wait) wait = micGraceWaitMs;
                         long remainingSettle = settleUntil - clock.ElapsedMilliseconds;
                         if (remainingSettle > 0) wait = Math.Min(wait, (int)remainingSettle);
                         if (ready == null) wake.WaitOne(wait);
@@ -366,6 +465,12 @@ namespace AudioFollow
         {
             Action changed = StatusChanged;
             if (changed != null) changed();
+        }
+
+        void NotifySettingsUpdated(Settings value)
+        {
+            Action<Settings> updated = SettingsUpdated;
+            if (updated != null) updated(value);
         }
 
         public void Dispose()

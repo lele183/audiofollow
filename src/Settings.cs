@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -63,8 +64,54 @@ namespace AudioFollow
                     value.ReferenceEndpointId = reference.Id;
                 }
             }
+            value.EnrichTargets(output, input);
             value.SchemaVersion = 3;
             return value;
+        }
+
+        internal bool EnrichTargets(AudioSnapshot output, AudioSnapshot input)
+        {
+            bool changed = false;
+            if (Connected != null)
+            {
+                EndpointTarget nextOut = EnrichTarget(Connected.Output, output, 0);
+                if (!ReferenceEquals(nextOut, Connected.Output)) { Connected.Output = nextOut; changed = true; }
+                EndpointTarget nextMic = EnrichTarget(Connected.Microphone, input, 1);
+                if (!ReferenceEquals(nextMic, Connected.Microphone)) { Connected.Microphone = nextMic; changed = true; }
+            }
+            if (Disconnected != null)
+            {
+                EndpointTarget nextOut = EnrichTarget(Disconnected.Output, output, 0);
+                if (!ReferenceEquals(nextOut, Disconnected.Output)) { Disconnected.Output = nextOut; changed = true; }
+                EndpointTarget nextMic = EnrichTarget(Disconnected.Microphone, input, 1);
+                if (!ReferenceEquals(nextMic, Disconnected.Microphone)) { Disconnected.Microphone = nextMic; changed = true; }
+            }
+            EndpointTarget nextRef = EnrichTarget(ReferenceTarget, output, 0);
+            if (!ReferenceEquals(nextRef, ReferenceTarget)) { ReferenceTarget = nextRef; changed = true; }
+            return changed;
+        }
+
+        internal void SyncLegacyIds()
+        {
+            if (Connected != null)
+            {
+                if (Connected.Output != null) HeadsetEndpointId = Connected.Output.EndpointId ?? "";
+                if (Connected.Microphone != null) HeadsetMicrophoneId = Connected.Microphone.EndpointId ?? "";
+            }
+            if (Disconnected != null)
+            {
+                if (Disconnected.Output != null) MonitorEndpointId = Disconnected.Output.EndpointId ?? "";
+                if (Disconnected.Microphone != null) FallbackMicrophoneId = Disconnected.Microphone.EndpointId ?? "";
+            }
+            if (ReferenceTarget != null) ReferenceEndpointId = ReferenceTarget.EndpointId ?? "";
+        }
+
+        static EndpointTarget EnrichTarget(EndpointTarget target, AudioSnapshot snapshot, int flow)
+        {
+            if (target == null || target.KeepCurrent || snapshot == null || string.IsNullOrEmpty(target.EndpointId))
+                return target;
+            Endpoint exact = snapshot.AllEndpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, target.EndpointId));
+            return exact == null ? target : target.WithMetadata(exact);
         }
 
         static EndpointTarget LegacyTarget(AudioSnapshot snapshot, string id, string name, int flow)
@@ -136,10 +183,17 @@ namespace AudioFollow
 
         public Endpoint Resolve(AudioSnapshot snapshot, string kind, bool allowRebind = false)
         {
+            string recoveryKind;
+            return Resolve(snapshot, kind, allowRebind, out recoveryKind);
+        }
+
+        internal Endpoint Resolve(AudioSnapshot snapshot, string kind, bool allowRebind, out string recoveryKind)
+        {
+            recoveryKind = null;
             if (kind == "reference" && ReferenceTarget != null)
-                return ReferenceTarget.Resolve(snapshot, 0, allowRebind);
+                return ReferenceTarget.Resolve(snapshot, 0, allowRebind, out recoveryKind);
             if (kind != "reference" && Connected != null && Disconnected != null)
-                return (kind == "headset" ? Connected : Disconnected).Output.Resolve(snapshot, 0, allowRebind);
+                return (kind == "headset" ? Connected : Disconnected).Output.Resolve(snapshot, 0, allowRebind, out recoveryKind);
             if (Trigger != null && Trigger.Kind == TriggerKind.Automatic) return null;
             string id = kind == "headset" ? HeadsetEndpointId : kind == "monitor" ? MonitorEndpointId : ReferenceEndpointId;
             string name = kind == "headset" ? HeadsetName : kind == "monitor" ? MonitorName : ReferenceName;
@@ -148,8 +202,15 @@ namespace AudioFollow
 
         public Endpoint ResolveMicrophone(AudioSnapshot snapshot, bool headset, bool allowRebind = false)
         {
+            string recoveryKind;
+            return ResolveMicrophone(snapshot, headset, allowRebind, out recoveryKind);
+        }
+
+        internal Endpoint ResolveMicrophone(AudioSnapshot snapshot, bool headset, bool allowRebind, out string recoveryKind)
+        {
+            recoveryKind = null;
             if (Connected != null && Disconnected != null)
-                return (headset ? Connected : Disconnected).Microphone.Resolve(snapshot, 1, allowRebind);
+                return (headset ? Connected : Disconnected).Microphone.Resolve(snapshot, 1, allowRebind, out recoveryKind);
             if (Trigger != null && Trigger.Kind == TriggerKind.Automatic) return null;
             return ResolveDevice(snapshot, headset ? HeadsetMicrophoneId : FallbackMicrophoneId,
                 headset ? HeadsetMicrophoneName : FallbackMicrophoneName, 1);
@@ -168,33 +229,201 @@ namespace AudioFollow
     public sealed class EndpointTarget
     {
         public bool KeepCurrent;
-        public string EndpointId = "", DisplayName = "", StableId;
+        public string EndpointId = "", DisplayName = "", StableId, ContainerId, JackSubType;
+        public uint? FormFactor;
+
+        internal string EffectiveStableId(Endpoint original)
+        { return !string.IsNullOrEmpty(StableId) ? StableId : (original != null ? original.StableId : null); }
+
+        internal string EffectiveContainerId(Endpoint original)
+        { return DeviceIdentity.ValidContainer(ContainerId) ? ContainerId : (original != null && DeviceIdentity.ValidContainer(original.ContainerId) ? original.ContainerId : null); }
+
+        internal uint? EffectiveFormFactor(Endpoint original)
+        { return FormFactor ?? (original != null ? original.FormFactor : null); }
+
+        internal string EffectiveJackSubType(Endpoint original)
+        { return !string.IsNullOrEmpty(JackSubType) ? JackSubType : (original != null ? original.JackSubType : null); }
+
+        public EndpointTarget WithMetadata(Endpoint endpoint)
+        {
+            if (KeepCurrent || endpoint == null) return this;
+            string nextStable = !string.IsNullOrEmpty(StableId) ? StableId : endpoint.StableId;
+            string nextContainer = DeviceIdentity.ValidContainer(ContainerId) ? ContainerId :
+                (DeviceIdentity.ValidContainer(endpoint.ContainerId) ? endpoint.ContainerId : null);
+            uint? nextForm = FormFactor ?? endpoint.FormFactor;
+            string nextJack = !string.IsNullOrEmpty(JackSubType) ? JackSubType : endpoint.JackSubType;
+            string nextName = !string.IsNullOrEmpty(DisplayName) ? DisplayName : (endpoint.Name ?? "");
+            if (nextStable == StableId && nextContainer == ContainerId && nextForm == FormFactor &&
+                nextJack == JackSubType && nextName == DisplayName)
+                return this;
+            return new EndpointTarget {
+                EndpointId = EndpointId,
+                DisplayName = nextName,
+                StableId = nextStable,
+                ContainerId = nextContainer,
+                FormFactor = nextForm,
+                JackSubType = nextJack
+            };
+        }
+
         public Endpoint Resolve(AudioSnapshot snapshot, int flow, bool allowRebind = false)
         {
+            string recoveryKind;
+            return Resolve(snapshot, flow, allowRebind, out recoveryKind);
+        }
+
+        internal Endpoint Resolve(AudioSnapshot snapshot, int flow, bool allowRebind, out string recoveryKind)
+        {
+            recoveryKind = null;
             if (KeepCurrent || snapshot == null || string.IsNullOrEmpty(EndpointId)) return null;
             Endpoint original = snapshot.AllEndpoints.FirstOrDefault(e => e.Flow == flow && DeviceIdentity.Same(e.Id, EndpointId));
             if (original != null && original.Active) return original;
-            if (!allowRebind || string.IsNullOrEmpty(StableId) || (original != null && original.State != 4)) return null;
+            if (!allowRebind || (original != null && original.State != 4)) return null;
 
-            Endpoint match = null;
-            foreach (Endpoint endpoint in snapshot.AllEndpoints)
+            string stableId = EffectiveStableId(original);
+            if (!string.IsNullOrEmpty(stableId))
             {
-                if (endpoint.Flow != flow || DeviceIdentity.Same(endpoint.Id, EndpointId) ||
-                    !string.Equals(endpoint.StableId, StableId, StringComparison.Ordinal)) continue;
-                if (match != null) return null;
-                match = endpoint;
+                Endpoint[] stableMatches = snapshot.AllEndpoints.Where(e =>
+                    e.Flow == flow && e.State != 4 && !DeviceIdentity.Same(e.Id, EndpointId) &&
+                    string.Equals(e.StableId, stableId, StringComparison.Ordinal)).ToArray();
+                if (stableMatches.Length > 1) return null;
+                if (stableMatches.Length == 1)
+                {
+                    if (!stableMatches[0].Active || string.IsNullOrEmpty(stableMatches[0].Id)) return null;
+                    recoveryKind = "StableId";
+                    return stableMatches[0];
+                }
             }
-            return match != null && match.Active && !string.IsNullOrEmpty(match.Id) ? match : null;
+
+            string containerId = EffectiveContainerId(original);
+            uint? formFactor = EffectiveFormFactor(original);
+            string jackSubType = EffectiveJackSubType(original);
+            if (!DeviceIdentity.ValidContainer(containerId) || !formFactor.HasValue) return null;
+
+            Endpoint[] containerPresent = snapshot.AllEndpoints.Where(e =>
+                e.Flow == flow && e.State != 4 && !DeviceIdentity.Same(e.Id, EndpointId) &&
+                DeviceIdentity.Same(e.ContainerId, containerId)).ToArray();
+            if (containerPresent.Length == 0 || containerPresent.Any(e => !e.FormFactor.HasValue)) return null;
+
+            Endpoint[] sameForm = containerPresent.Where(e => e.FormFactor == formFactor).ToArray();
+            if (sameForm.Length == 0) return null;
+            if (!string.IsNullOrEmpty(jackSubType) && sameForm.Any(e => string.IsNullOrEmpty(e.JackSubType))) return null;
+
+            Endpoint[] matches = string.IsNullOrEmpty(jackSubType)
+                ? sameForm
+                : sameForm.Where(e => DeviceIdentity.Same(e.JackSubType, jackSubType)).ToArray();
+            if (matches.Length != 1 || !matches[0].Active || string.IsNullOrEmpty(matches[0].Id)) return null;
+            recoveryKind = "Container";
+            return matches[0];
         }
         public static EndpointTarget Keep() { return new EndpointTarget { KeepCurrent = true, DisplayName = "保持当前" }; }
         public static EndpointTarget For(Endpoint endpoint)
-        { return new EndpointTarget { EndpointId = endpoint.Id, DisplayName = endpoint.Name, StableId = endpoint.StableId }; }
+        {
+            return new EndpointTarget {
+                EndpointId = endpoint.Id,
+                DisplayName = endpoint.Name,
+                StableId = endpoint.StableId,
+                ContainerId = DeviceIdentity.ValidContainer(endpoint.ContainerId) ? endpoint.ContainerId : null,
+                FormFactor = endpoint.FormFactor,
+                JackSubType = endpoint.JackSubType
+            };
+        }
     }
 
     public sealed class RouteTargets
     {
         public EndpointTarget Output = EndpointTarget.Keep();
         public EndpointTarget Microphone = EndpointTarget.Keep();
+    }
+
+    internal sealed class SettingsReconciler
+    {
+        public const int RebindConfirmMs = 1500;
+        sealed class PendingRebind
+        {
+            public string EndpointId;
+            public string RecoveryKind;
+            public long FirstSeenMs;
+            public int Observations;
+        }
+
+        readonly Dictionary<string, PendingRebind> pending = new Dictionary<string, PendingRebind>(StringComparer.Ordinal);
+
+        public void Reset() { pending.Clear(); }
+
+        public bool Reconcile(Settings settings, AudioSnapshot output, AudioSnapshot input, bool settling, long now,
+            out int nextCheckMs, out string summary)
+        {
+            nextCheckMs = int.MaxValue;
+            summary = null;
+            if (settings == null || settings.AutomaticSetupPending || settings.Trigger == null ||
+                settings.Connected == null || settings.Disconnected == null || settling)
+            {
+                if (settling) pending.Clear();
+                return false;
+            }
+
+            var notes = new List<string>();
+            if (settings.EnrichTargets(output, input)) notes.Add("enriched metadata");
+
+            CheckSlot("Connected.Output", settings.Connected.Output, t => settings.Connected.Output = t, output, 0, now, ref nextCheckMs, notes);
+            CheckSlot("Connected.Microphone", settings.Connected.Microphone, t => settings.Connected.Microphone = t, input, 1, now, ref nextCheckMs, notes);
+            CheckSlot("Disconnected.Output", settings.Disconnected.Output, t => settings.Disconnected.Output = t, output, 0, now, ref nextCheckMs, notes);
+            CheckSlot("Disconnected.Microphone", settings.Disconnected.Microphone, t => settings.Disconnected.Microphone = t, input, 1, now, ref nextCheckMs, notes);
+            if (settings.Trigger.Kind == TriggerKind.Hid && settings.ReferenceTarget != null)
+                CheckSlot("ReferenceTarget", settings.ReferenceTarget, t => settings.ReferenceTarget = t, output, 0, now, ref nextCheckMs, notes);
+            else
+                pending.Remove("ReferenceTarget");
+
+            if (notes.Count == 0) return false;
+            settings.SyncLegacyIds();
+            summary = string.Join("; ", notes);
+            return true;
+        }
+
+        void CheckSlot(string slot, EndpointTarget target, Action<EndpointTarget> assign, AudioSnapshot snapshot, int flow,
+            long now, ref int nextCheckMs, List<string> notes)
+        {
+            if (target == null || target.KeepCurrent || string.IsNullOrEmpty(target.EndpointId) || snapshot == null)
+            {
+                pending.Remove(slot);
+                return;
+            }
+            string recoveryKind;
+            Endpoint resolved = target.Resolve(snapshot, flow, true, out recoveryKind);
+            if (resolved == null || !resolved.Active || string.IsNullOrEmpty(recoveryKind) ||
+                DeviceIdentity.Same(resolved.Id, target.EndpointId))
+            {
+                pending.Remove(slot);
+                return;
+            }
+
+            PendingRebind state;
+            if (!pending.TryGetValue(slot, out state) || !DeviceIdentity.Same(state.EndpointId, resolved.Id))
+            {
+                pending[slot] = new PendingRebind {
+                    EndpointId = resolved.Id,
+                    RecoveryKind = recoveryKind,
+                    FirstSeenMs = now,
+                    Observations = 1
+                };
+                nextCheckMs = Math.Min(nextCheckMs, RebindConfirmMs);
+                return;
+            }
+
+            state.Observations++;
+            long elapsed = now - state.FirstSeenMs;
+            if (state.Observations >= 2 && elapsed >= RebindConfirmMs)
+            {
+                assign(EndpointTarget.For(resolved));
+                pending.Remove(slot);
+                notes.Add("rebound " + slot + "(" + recoveryKind + ")");
+                return;
+            }
+
+            int remaining = (int)Math.Max(1, RebindConfirmMs - elapsed);
+            nextCheckMs = Math.Min(nextCheckMs, remaining);
+        }
     }
 
     public static class Json

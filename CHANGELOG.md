@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0-preview.4 — 2026-12-08
+
+- Add two-tier endpoint identity recovery: when Windows / NVIDIA HDMI & DisplayPort audio reassigns KS wave pins on reboot and changes both `EndpointId` and `PKEY_AudioEndpoint_StableId`, safely recover via unique non-base `ContainerId` + `FormFactor` + `PKEY_AudioEndpoint_JackSubType` (with fallback reading from still-present `NotPresent` records while preserving `Disabled`/`Unplugged` and base-container safety guards).
+- Auto-persist backfilled identity metadata (`StableId`, `ContainerId`, `FormFactor`, `JackSubType`) and confirmed rebound `EndpointId` values (after 1500ms stability) back to `settings.json`, syncing live tray and clean settings-window state without overwriting unsaved user drafts.
+- Fix settings dropdowns after endpoint recovery so dead `NotPresent` duplicates are hidden, duplicate names are numbered per device name, and saving persists the active replacement `EndpointId` and full identity metadata.
+- Harden 2.4G HID detection (`HeadsetSensor`): drain up to 16 queued input reports per poll, automatically reopen stalled handles on silence (`15s → 30s → 60s` backoff on initial handshake and after `45s` verified silence), report clear zero-RX diagnostics, and include `TxQueries`/`RxReports`/`Reopens`/`LastRxUtc` in status and sanitized diagnostic reports.
+- Add a 2000ms runtime transient availability grace window in `Automatic` mode to absorb brief display-sleep/hotplug/audio-service blinks without false error banners or tray flicker.
+- Expand automated verification to 161 offline checks plus rebound-dropdown and persisted-settings sync UI checks.
+
 ## 1.3.0-preview.3 — 2026-12-01
 
 - Add one-click sanitized diagnostic/error report export in the tray menu, settings window ("导出报错报告"), and CLI (`--export-report [path]`), automatically redacting raw endpoint IDs, StableIds, container GUIDs, HID instance paths, Bluetooth addresses, and user profile paths into consistent correlation tokens.

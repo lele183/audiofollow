@@ -2,13 +2,13 @@
 
 选择一个触发设备，让 Windows 11 的声音输出和麦克风随连接状态切换。原生中文托盘应用，使用 .NET Framework 4.8，无联网服务、遥测或额外运行时。
 
-**v1.3.0-preview.3 是预览版。** 在 v1.3 预览版基础上新增首次打开自动识别耳机、重启/睡眠恢复时的 Windows StableId 唯一找回、未展开下拉框防误滚轮保护，以及一键导出自动脱敏的报错报告；v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
+**v1.3.0-preview.4 是预览版。** 在 v1.3 预览版基础上新增显示器换引脚双层设备找回（`StableId` + 非基础 `ContainerId`/`FormFactor`/`JackSubType`）、已确认重绑与设备特征自动落盘、HID 静默超时重连与收发统计，以及自动模式 2 秒热插拔瞬态宽限；v1.2.0 稳定版继续保留。详细范围见 [验收记录](docs/ACCEPTANCE-v1.3.md)。
 
 ![AudioFollow 设置界面，模拟设备数据](docs/ui-v1.3.png)
 
 ## 下载与安装
 
-从 [v1.3.0-preview.3 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.3) 下载 `AudioFollow-v1.3.0-preview.3-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
+从 [v1.3.0-preview.4 预览版](https://github.com/lele183/audiofollow/releases/tag/v1.3.0-preview.4) 下载 `AudioFollow-v1.3.0-preview.4-win-x64.zip` 并解压。需要稳定版时使用 [v1.2.0](https://github.com/lele183/audiofollow/releases/tag/v1.2.0)。仓库已公开，Release 资产可直接下载，无需登录 GitHub 账号。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
@@ -34,7 +34,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StartNow
 
 **编辑和“检查选中设备”不会应用配置。** 点击“保存并应用”后才替换检测器；麦克风跟随开关同样需要保存。登录启动复选框单独即时生效。设备列表未完整枚举时可显示已收到的候选，稍后可刷新。设置页的下拉框在未展开时不响应滚轮改选，滚动鼠标滚轮会平滑滚动页面，避免浏览时误改设备。
 
-启动和睡眠恢复时会先等待已保存的设备就绪。如果设备 ID 变化，只有保存过且能唯一匹配的 Windows 稳定标识可以用来找回同一设备。名称只用于展示。指定目标暂不可用时保留该方向当前默认设备；另一个方向独立处理。
+启动和睡眠恢复时会先等待已保存的设备就绪。如果设备 ID 变化，先通过区分大小写的唯一 Windows `StableId` 找回，未命中且原端点已 `NotPresent`/缺失时再通过非基础 `ContainerId` + `FormFactor` + `JackSubType` 安全找回同一设备（不跨设备形态/插孔类型，也不重绑已停用或未插入端点），确认稳定后自动回写配置。名称只用于展示。自动模式下短暂切屏/热插拔闪断会先宽限 2 秒；确认不可用时保留该方向当前默认设备，另一个方向独立处理。
 
 ## 模式与保护行为
 
@@ -65,7 +65,7 @@ Windows 11 x64、.NET Framework 4.8、Windows 10/11 SDK（UnionMetadata）及 .N
 
 ```powershell
 .\Build.ps1      # dist\AudioFollow
-.\Test.ps1       # 121 项离线检查
+.\Test.ps1       # 161 项离线检查
 .\Preview.ps1    # 11 种模拟 UI 布局、交互与防误滚轮检查，不改变默认设备
 .\Package.ps1    # 构建、离线检查、ZIP、SHA-256
 # 以下为主动实机验收，会临时修改真实默认设备；先退出托盘程序

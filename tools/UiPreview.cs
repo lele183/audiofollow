@@ -78,8 +78,89 @@ class UiPreview
             form.Close(); Assert(!form.IsDisposed && !form.Visible, "close hides to tray"); form.AllowClose = true;
         }
         FirstSetup(state, folder);
-        Console.WriteLine("PASS UI: 11 layouts; all modes; draft isolation; read-only inspection; USB/Bluetooth recommendations; fallback preservation; Keep; long names; missing devices; 150% scaling; close-to-tray; first setup and second-headset option.");
+        ReboundDropdown();
+        Console.WriteLine("PASS UI: 11 layouts; all modes; draft isolation; read-only inspection; USB/Bluetooth recommendations; fallback preservation; Keep; long names; missing devices; 150% scaling; close-to-tray; first setup and second-headset option; rebound monitor dropdown.");
         return 0;
+    }
+
+    static void ReboundDropdown()
+    {
+        const string monitorContainer = "0216b3a6-6f73-59bc-9926-e1899d39ce2f";
+        const string hdmiJack = "{D1B9CC2A-F519-417F-91C9-55FA65481001}";
+        const string oldId = "{0.0.0.00000000}.{16f2a04a-2323-4ec7-94a9-3875d81c8140}";
+        const string newId = "{0.0.0.00000000}.{2adb49f6-58be-4f26-825f-5d4ef35c7e64}";
+        const string oldStableId = "{0.0.0.00000000}.{001.{F34722A1-79A4-4179-9A2D-5C56CEE819FA}}";
+        const string newStableId = "{0.0.0.00000000}.{001.{ED03F0B1-3AA8-4987-A20F-B865B8B70458}}";
+        var triggerSettings = new TriggerSettings { Kind = TriggerKind.Hid, DeviceId = "hid-a", DisplayName = "Barracuda X 2022" };
+        var oldMonitor = new Endpoint {
+            Id = oldId, Name = "XV271U M3 (NVIDIA High Definition Audio)", Flow = 0, State = 4,
+            StableId = oldStableId, ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        var newMonitor = new Endpoint {
+            Id = newId, Name = "XV271U M3 (NVIDIA High Definition Audio)", Flow = 0, State = 1,
+            StableId = newStableId, ContainerId = monitorContainer, FormFactor = 9, JackSubType = hdmiJack
+        };
+        var headset = new Endpoint {
+            Id = "headset-active", Name = Settings.ReferenceName, Flow = 0, State = 1,
+            StableId = "stable-headset", ContainerId = "3fe43476-4a18-5228-a330-5080306ae4ee", FormFactor = 1
+        };
+        var state = new SwitchStatus {
+            Mode = "Automatic", Link = "Disconnected", StableLink = "Disconnected",
+            Trigger = triggerSettings,
+            DefaultNames = Enumerable.Repeat(newMonitor.Name, 3).ToArray(),
+            DefaultIds = Enumerable.Repeat(newId, 3).ToArray(),
+            CaptureDefaultNames = new string[3], CaptureDefaultIds = new string[3],
+            Endpoints = new[] { newMonitor, headset, oldMonitor },
+            CaptureEndpoints = new Endpoint[0]
+        };
+        var settings = new Settings {
+            SchemaVersion = 3,
+            Trigger = triggerSettings,
+            SwitchMicrophone = false,
+            Connected = new RouteTargets { Output = EndpointTarget.For(headset), Microphone = EndpointTarget.Keep() },
+            Disconnected = new RouteTargets {
+                Output = new EndpointTarget { EndpointId = oldId, DisplayName = oldMonitor.Name, StableId = oldStableId },
+                Microphone = EndpointTarget.Keep()
+            },
+            ReferenceTarget = EndpointTarget.For(headset)
+        };
+        Settings saved = null;
+        using (var form = new SettingsForm(() => state, mode => { }, () => { }, settings, value => saved = value, false,
+            kind => new[] { new TriggerCandidate { Settings = triggerSettings, Status = "接收器在场" } }))
+        {
+            form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-3000, -3000);
+            form.ClientSize = new Size(860, 1100); form.Show(); form.SetDevicesExpanded(true); Application.DoEvents();
+            ComboBox monitorCombo = Selector(form, "断开时声音输出");
+            Assert(monitorCombo.Text == newMonitor.Name, "rebound monitor dropdown displays active endpoint name without NotPresent tag");
+            for (int i = 0; i < monitorCombo.Items.Count; i++)
+            {
+                string itemText = monitorCombo.Items[i].ToString();
+                Assert(!itemText.Contains("未找到") && !itemText.Contains("同名设备"),
+                    "rebound monitor dropdown hides dead NotPresent duplicate: " + itemText);
+            }
+            Button(form, "保存并应用").PerformClick();
+            Assert(saved != null && saved.Disconnected.Output.EndpointId == newId &&
+                saved.Disconnected.Output.StableId == newStableId &&
+                saved.Disconnected.Output.ContainerId == monitorContainer &&
+                saved.Disconnected.Output.FormFactor == 9 &&
+                saved.Disconnected.Output.JackSubType == hdmiJack,
+                "saving rebound dropdown persists new active EndpointId and full identity metadata");
+
+            // Verify SyncPersistedSettings updates clean form and does not clobber dirty draft
+            var autoPersisted = saved.Copy();
+            autoPersisted.Disconnected.Output = EndpointTarget.Keep();
+            form.SyncPersistedSettings(autoPersisted);
+            Application.DoEvents();
+            Assert(monitorCombo.SelectedIndex == 0, "SyncPersistedSettings refreshes clean form");
+            monitorCombo.SelectedIndex = 1;
+            Application.DoEvents();
+            var secondPersist = saved.Copy();
+            secondPersist.Disconnected.Output = EndpointTarget.Keep();
+            form.SyncPersistedSettings(secondPersist);
+            Application.DoEvents();
+            Assert(monitorCombo.SelectedIndex == 1, "SyncPersistedSettings does not overwrite unsaved dirty edits");
+            form.AllowClose = true;
+        }
     }
     static void FirstSetup(SwitchStatus state, string folder)
     {
